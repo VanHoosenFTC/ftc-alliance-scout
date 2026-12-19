@@ -26,9 +26,14 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   the client's remaining budget, stopping at the first event that doesn't fit:
   with completed events only, 4 on a cold cache, up to 14 on a warm one. Events
   that don't fit get no stats; `events` is always returned in date order.
+  `/api/config` returns `{ season, seasons, configured }`: `seasons` is
+  `SUPPORTED_SEASONS` (`[2026, 2025, 2024]`, defined in `src/ftc.js`) plus
+  `FTC_SEASON` if it is missing, newest first. Every `/api/*` route returns 400
+  before routing for a `?season=` that isn't a number or isn't in `seasons`; with
+  no `season` it uses `FTC_SEASON`.
   A scheduled handler loads the season's team list into Workers KV, and
   `/api/teams/search` matches teams by number prefix or name against that stored
-  list. `index.js` routes `/api/*` and holds the `scheduled` handler, `ftc.js` is
+  list (current season only). `index.js` routes `/api/*` and holds the `scheduled` handler, `ftc.js` is
   the API client (Basic auth from Worker secrets, responses cached with the Cache
   API for `CACHE_TTL`, or `CACHE_TTL_FINAL` for matches, rankings and score
   details of ended events; `opts.cache === false` skips the Cache API; it counts
@@ -69,7 +74,11 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   predicted score, or "—"). Each match row shows a visible "Alliance builder ›"
   cue at its right edge (only the chevron at 480px and below) and a visually
   hidden "Open in alliance builder" for screen readers, and each "Matches"
-  section with at least one row starts with a one-line tap hint. A top nav in the header has "My team" (the saved
+  section with at least one row starts with a one-line tap hint. The header's
+  season picker (`#season-select`, filled from `/api/config`'s `seasons`) saves its
+  choice under the localStorage key `ftcScout.season` (next to `ftcScout.team`);
+  `teamPath()` adds `?season=` to every team request (not search), and changing it
+  reloads the current view. A top nav in the header has "My team" (the saved
   team's page, or the picker) and "Alliance builder";
   `show(view)` hides it on the loading and error views and marks the active item
   with `aria-current="page"`. The alliance builder view (`view-alliance`) opens

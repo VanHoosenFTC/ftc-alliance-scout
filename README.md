@@ -132,13 +132,14 @@ For maintainers: run `/factory run` in Claude Code to build the labeled issues;
 
 | Endpoint | Description |
 |---|---|
-| `GET /api/config` | Season and whether credentials are configured |
+| `GET /api/config` | Default season, the supported `seasons`, and whether credentials are configured |
 | `GET /api/team/:num` | Team info (also checks the team is registered) |
 | `GET /api/team/:num/summary` | Team, season stats, and past, live and upcoming events with rank, record, OPR and auto/teleop OPR; a live event also lists `upcomingMatches` with predicted scores |
 | `GET /api/teams/search?q=` | Teams in the current season only, by number prefix or name substring; up to 10 results. Returns 503 until the scheduled job has loaded the team list for the first time |
 
-Add `?season=YYYY` to the team endpoints to use a different season. A `season` that
-isn't a number returns 400.
+Add `?season=YYYY` to the team endpoints to use a different season. Only the supported
+seasons are accepted: 2026, 2025 and 2024. Any other number returns 400, and a `season`
+that isn't a number returns 400 too. Team search always covers the current season.
 
 ## Deployment
 
