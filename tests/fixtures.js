@@ -1,4 +1,4 @@
-// Fixtures ported from tests/test_server.py.
+// Shared FTC API fixtures for the Worker tests.
 
 import { vi } from "vitest";
 import { ApiError } from "../src/ftc.js";

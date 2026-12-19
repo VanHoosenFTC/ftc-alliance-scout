@@ -6,15 +6,13 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
 
 ## Layout
 
-- `server.py`: the backend, Python standard library only. It serves `static/`,
-  proxies and caches the FTC Events API (Basic auth stays server-side), and
-  builds team summaries: record, OPR (least squares over qualification match
-  scores) and past or upcoming events, with each past event's match results for
-  the team. `/api/teams/search` matches teams by number prefix or name against
-  the season's full, paged team list, which it caches in memory for an hour.
-  It remains until #7 removes it; the Worker below is its port.
-- `src/`: the same HTTP API as a Cloudflare Worker in plain JavaScript (ES
-  modules, no runtime npm dependencies). `index.js` routes `/api/*`, `ftc.js` is
+- `src/`: the backend, a Cloudflare Worker in plain JavaScript (ES modules, no
+  runtime npm dependencies). It serves `static/` through Workers assets, proxies
+  the FTC Events API with Basic auth kept server-side, and builds team
+  summaries: record, OPR (least squares over qualification match scores) and
+  past or upcoming events, with each past event's match results for the team.
+  `/api/teams/search` matches teams by number prefix or name against the
+  season's full, paged team list. `index.js` routes `/api/*`, `ftc.js` is
   the API client (Basic auth from Worker secrets, responses cached with the Cache
   API for `CACHE_TTL`, or `CACHE_TTL_FINAL` for matches and rankings of ended
   events), `summary.js` holds the analytics and summaries, and `teams.js` the
@@ -34,40 +32,29 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `:root`.
   `index.html` has a static footer that credits the FTC Events API; it must stay
   outside `<main id="app">` so it shows on every view.
-- `tests/test_server.py`: `unittest` tests for `server.py`, with the FTC API mocked.
-  `tests/*.test.js`: Vitest tests for `src/`, ported from them; `tests/setup.js`
+- `tests/*.test.js`: Vitest tests for `src/`, with the FTC API mocked; `tests/setup.js`
   stubs `fetch` and `caches` and fails a test on any unstubbed upstream call.
   Tests never call the real API.
 
 ## Setup for a fresh checkout
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 npm ci
 ```
 
-The app needs FTC API credentials in `.env` (`FTC_API_USERNAME`, `FTC_API_TOKEN`;
-see `.env.example`). `.env` is gitignored. In a factory worktree, copy it from the
-main checkout: `[ -f ../../.env ] && cp ../../.env .env`. Without it the pages
-still load, but `/api/team/*` returns 503.
-
-The Worker reads the same credentials from `.dev.vars` in local dev (see
-`.dev.vars.example`; gitignored) and from Worker secrets when deployed. In a
-factory worktree: `[ -f ../../.dev.vars ] && cp ../../.dev.vars .dev.vars`.
+The app needs FTC API credentials in `.dev.vars` (`FTC_API_USERNAME`,
+`FTC_API_TOKEN`; see `.dev.vars.example`). `.dev.vars` is gitignored; when
+deployed, the Worker reads them from Worker secrets. In a factory worktree, copy
+it from the main checkout: `[ -f ../../.dev.vars ] && cp ../../.dev.vars .dev.vars`.
+Without it the pages still load, but `/api/team/*` returns 503.
 
 ## Dev server
 
 ```bash
-PORT=<port> python3 server.py
-```
-
-It serves http://localhost:<port> (default 8000) and listens on 127.0.0.1 only.
-
-The Worker, with the same pages and API:
-
-```bash
 npx wrangler dev --port <port>
 ```
+
+It serves http://localhost:<port> (Wrangler's default is 8787).
 
 ## Validation
 
@@ -75,22 +62,15 @@ npx wrangler dev --port <port>
 bash factory/checks.sh
 ```
 
-This sets up `.venv`, compiles `server.py` and runs the tests under coverage. It
-fails if line coverage or branch coverage is below **90%**. New behaviour in
-`server.py` (or any new Python module) needs tests to keep both numbers up. Don't
-use `# pragma: no cover` to dodge the threshold. `.coveragerc` decides what is
-measured, and factory jobs can't change it.
+This runs `npm ci` and Vitest with coverage over `src/**`. It fails if line
+coverage or branch coverage is below **90%**. New behaviour in `src/` needs tests
+to keep both numbers up. The minimums and the measured files are set in
+`checks.sh`, not in `vitest.config.js`, and factory jobs can't change them.
 
-When `package.json` exists, `checks.sh` also runs `npm ci` and Vitest with
-coverage over `src/**`, with the same 90% line and branch minimums. The minimums
-and the measured files are set in `checks.sh`, not in `vitest.config.js`.
-
-To run the tests on their own: `.venv/bin/python -m unittest discover -s tests`
-and `npm test`.
+To run the tests on their own: `npm test`.
 
 ## Conventions
 
-- Keep `server.py` standard library only. Dev tools go in `requirements-dev.txt`.
 - Keep `src/` free of runtime npm dependencies: Workers and Web-standard APIs only.
   Dev tools go in `devDependencies`.
 - Stay within the Workers free plan: no paid bindings (Durable Objects, Queues,

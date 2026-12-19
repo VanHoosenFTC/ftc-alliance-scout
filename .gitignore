@@ -1,11 +1,5 @@
 .env
-__pycache__/
 .DS_Store
-.venv/
-.coverage
-.coverage.*
-coverage.json
-htmlcov/
 /factory/jobs/
 /.worktrees/
 node_modules/
