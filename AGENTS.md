@@ -38,7 +38,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   with `package-lock.json` committed.
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.
   `app.js` holds the views and `attachTeamPicker(input, { onSelect })`, a reusable
-  team autocomplete for any text input; `styles.css` holds the design tokens in
+  team autocomplete for any text input, and the team view includes an inline-SVG
+  OPR-by-event chart; `styles.css` holds the design tokens in
   `:root`.
   `index.html` has a static footer that credits the FTC Events API; it must stay
   outside `<main id="app">` so it shows on every view.
