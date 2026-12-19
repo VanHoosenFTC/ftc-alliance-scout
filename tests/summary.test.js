@@ -4,7 +4,9 @@ import {
   allianceTeams, computeOpr, eventStatus, eventSummary, isScored, parseDate, solveLinear,
   teamInfo, teamSummary, todayUtc,
 } from "../src/summary.js";
-import { EVENT_FUTURE, EVENT_PAST, MATCHES, TODAY, fakeApi, match, serveUpstream } from "./fixtures.js";
+import {
+  EVENT_FUTURE, EVENT_PAST, MATCHES, TODAY, fakeApi, match, matchScore, serveUpstream,
+} from "./fixtures.js";
 
 const EVENT_LIVE = { ...EVENT_PAST, code: "USMILIVE", dateStart: `${TODAY}T00:00:00`, dateEnd: "2026-12-19T00:00:00" };
 
@@ -106,12 +108,12 @@ describe("eventSummary", () => {
   it("has the expected fields and defaults", async () => {
     const s = await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY);
     expect(Object.keys(s)).toEqual(["code", "name", "type", "remote", "dateStart", "dateEnd", "venue",
-      "city", "stateprov", "country", "status", "record", "rank", "teamCount", "opr", "oprRank",
-      "matchesPlayed", "matches", "qualRecord"]);
+      "city", "stateprov", "country", "status", "record", "rank", "teamCount", "opr", "autoOpr",
+      "teleopOpr", "oprRank", "matchesPlayed", "matches", "qualRecord"]);
     expect(s).toMatchObject({ code: "USMIQ1", type: "Qualifier", remote: false, venue: "Gym" });
     const f = await eventSummary(noCalls(), 2026, EVENT_FUTURE, 1, TODAY);
     expect(f).toMatchObject({ type: null, venue: null, city: null, rank: null, teamCount: null,
-      oprRank: null, matchesPlayed: 0 });
+      autoOpr: null, teleopOpr: null, oprRank: null, matchesPlayed: 0 });
     expect(f).not.toHaveProperty("qualRecord");
   });
 
@@ -155,12 +157,14 @@ describe("eventSummary", () => {
     expect(api.mock.calls).toEqual([
       ["2026/matches/USMIQ1", undefined, { final: true }],
       ["2026/rankings/USMIQ1", undefined, { final: true }],
+      ["2026/scores/USMIQ1/qual", undefined, { final: true }],
     ]);
     api = fakeApi();
     await eventSummary(api, 2026, EVENT_LIVE, 1, TODAY);
     expect(api.mock.calls).toEqual([
       ["2026/matches/USMILIVE", undefined, { final: false }],
       ["2026/rankings/USMILIVE", undefined, { final: false }],
+      ["2026/scores/USMILIVE/qual", undefined, { final: false }],
     ]);
   });
 
@@ -216,8 +220,124 @@ describe("eventSummary", () => {
   });
 });
 
+describe("auto and teleop OPR", () => {
+  // Each team scores fixed auto and teleop points in every match it plays
+  const AUTO = { 1: 5, 2: 10, 3: 15, 4: 20 };
+  const TELEOP = { 1: 30, 2: 40, 3: 50, 4: 60 };
+  const PAIRS = [[[1, 2], [3, 4]], [[1, 3], [2, 4]], [[1, 4], [2, 3]]];
+  const sum = (ts, by) => ts.reduce((s, t) => s + by[t], 0);
+  const phaseMatches = () => PAIRS.map(([r, b], i) => match(r, b,
+    sum(r, AUTO) + sum(r, TELEOP), sum(b, AUTO) + sum(b, TELEOP), { matchNumber: i + 1 }));
+  const phaseScores = () => PAIRS.map(([r, b], i) => matchScore(i + 1,
+    [sum(r, AUTO), sum(r, TELEOP)], [sum(b, AUTO), sum(b, TELEOP)]));
+  const summary = (opts, team = 1) => eventSummary(fakeApi({ matches: phaseMatches(), scores: phaseScores(),
+    ...opts }), 2026, EVENT_PAST, team, TODAY);
+
+  it("recovers exact per-team auto and teleop contributions", async () => {
+    for (const t of [1, 2, 3, 4]) {
+      const s = await summary({}, t);
+      expect([s.autoOpr, s.teleopOpr]).toEqual([AUTO[t], TELEOP[t]]);
+      expect(s.opr).toBe(AUTO[t] + TELEOP[t]);
+    }
+  });
+
+  it("an ApiError from the scores call leaves phase OPRs null and the rest unchanged", async () => {
+    const plain = await summary({});
+    const s = await summary({ scoresError: new ApiError(404, "no scores") });
+    expect([s.autoOpr, s.teleopOpr]).toEqual([null, null]);
+    expect({ ...s, autoOpr: plain.autoOpr, teleopOpr: plain.teleopOpr }).toEqual(plain);
+    expect(s.opr).toBe(35);
+    expect(s.rank).toBe(2);
+    expect(s.record).toEqual({ wins: 0, losses: 2, ties: 1 });
+  });
+
+  it("other scores errors propagate", async () => {
+    await expect(summary({ scoresError: new TypeError("bug") })).rejects.toThrow("bug");
+  });
+
+  it("missing matchScores, alliances or fields give null", async () => {
+    const base = fakeApi({ matches: phaseMatches() });
+    const answer = (scores) => vi.fn(async (path, params) => (path.includes("/scores/") ? scores : base(path, params)));
+    const cases = [
+      {},
+      { matchScores: phaseScores().map((d) => ({ ...d, alliances: undefined })) },
+      { matchScores: phaseScores().map((d) => ({ ...d, alliances: d.alliances.map((a) => ({ alliance: a.alliance })) })) },
+      { matchScores: phaseScores().map((d) => ({ ...d, alliances: d.alliances.map((a) => ({ ...a, alliance: undefined })) })) },
+    ];
+    for (const scores of cases) {
+      const s = await eventSummary(answer(scores), 2026, EVENT_PAST, 1, TODAY);
+      expect([s.autoOpr, s.teleopOpr]).toEqual([null, null]);
+      expect(s.opr).toBe(35);
+    }
+  });
+
+  it("uses whichever phase field is present", async () => {
+    const scores = phaseScores().map((d) => ({ ...d,
+      alliances: d.alliances.map(({ teleopPoints, ...a }) => a) }));
+    const s = await summary({ scores });
+    expect([s.autoOpr, s.teleopOpr]).toEqual([5, null]);
+  });
+
+  it("skips qual matches without a score detail or a matchNumber", async () => {
+    const matches = [...phaseMatches(),
+      match([1, 2], [3, 4], 500, 500, { matchNumber: 9 }), // no detail entry
+      match([1, 2], [3, 4], 500, 500)]; // matchNumber null
+    const scores = [...phaseScores(), { ...matchScore(null, [400, 400], [0, 0]) }];
+    const s = await summary({ matches, scores });
+    expect([s.autoOpr, s.teleopOpr]).toEqual([5, 30]);
+  });
+
+  it("matches the alliance colour case-insensitively and skips alliances without teams", async () => {
+    const scores = phaseScores().map((d) => ({ ...d,
+      alliances: [{ ...d.alliances[0], alliance: "RED" }, { ...d.alliances[1], alliance: "blue" }] }));
+    const s = await summary({ scores });
+    expect([s.autoOpr, s.teleopOpr]).toEqual([5, 30]);
+    const matches = [...phaseMatches(), match([], [], 0, 0, { matchNumber: 4 })];
+    const t = await summary({ matches, scores: [...phaseScores(), matchScore(4, [99, 99], [99, 99])] });
+    expect([t.autoOpr, t.teleopOpr]).toEqual([5, 30]);
+  });
+
+  it("ignores playoff matches even when their number matches a qual detail", async () => {
+    const matches = [...phaseMatches(), match([1, 3], [2, 4], 0, 200, { level: "PLAYOFF", matchNumber: 1 })];
+    const s = await summary({ matches });
+    expect([s.autoOpr, s.teleopOpr]).toEqual([5, 30]);
+  });
+
+  it("stats take the season-latest phase OPRs from the latestOpr event", async () => {
+    const events = [
+      { ...EVENT_PAST, code: "E2", dateStart: "2026-11-08T00:00:00", dateEnd: null },
+      { ...EVENT_PAST, code: "E1" },
+      { ...EVENT_PAST, code: "E3", dateStart: "2026-11-15T00:00:00", dateEnd: null },
+    ];
+    const base = fakeApi({ events });
+    const scoresFor = { E1: phaseScores(), E2: phaseScores().map((d) => ({ ...d, alliances: d.alliances
+      .map((a) => ({ ...a, autoPoints: a.autoPoints * 2, teleopPoints: a.teleopPoints * 2 })) })) };
+    const api = vi.fn(async (path, params) => {
+      const code = path.split("/")[2];
+      if (path.includes("/matches/")) return { matches: code === "E3" ? [] : phaseMatches() };
+      if (path.includes("/scores/")) {
+        if (code === "E2" && api.e2Fails) throw new ApiError(500, "boom");
+        return { matchScores: scoresFor[code] ?? [] };
+      }
+      return base(path, params);
+    });
+    let s = await teamSummary(api, 2026, 1, TODAY);
+    expect(s.events.map((e) => [e.code, e.opr, e.autoOpr, e.teleopOpr])).toEqual([
+      ["E1", 35, 5, 30], ["E2", 35, 10, 60], ["E3", null, null, null]]);
+    expect(s.stats).toMatchObject({ latestOpr: 35, latestAutoOpr: 10, latestTeleopOpr: 60 });
+
+    api.e2Fails = true; // the latest event with an OPR has no phase OPRs, the earlier one does
+    s = await teamSummary(api, 2026, 1, TODAY);
+    expect(s.events[0].autoOpr).toBe(5);
+    expect(s.stats).toMatchObject({ latestOpr: 35, latestAutoOpr: null, latestTeleopOpr: null });
+
+    s = await teamSummary(fakeApi({ events: [EVENT_FUTURE] }), 2026, 1, TODAY);
+    expect(s.stats).toMatchObject({ latestOpr: null, latestAutoOpr: null, latestTeleopOpr: null });
+  });
+});
+
 describe("team", () => {
-  it("caches an ended event's matches and rankings for CACHE_TTL_FINAL, a live event's for CACHE_TTL", async () => {
+  it("caches an ended event's matches, rankings and scores for CACHE_TTL_FINAL, a live event's for CACHE_TTL", async () => {
     serveUpstream(fakeApi({ events: [EVENT_PAST, EVENT_LIVE, EVENT_FUTURE] }));
     const api = createClient({ FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", CACHE_TTL: "120" });
     await teamSummary(api, 2026, 1, TODAY);
@@ -228,8 +348,10 @@ describe("team", () => {
       "2026/events?teamNumber=1": ["max-age=120", "120"],
       "2026/matches/USMIQ1": ["max-age=86400", "86400"],
       "2026/rankings/USMIQ1": ["max-age=86400", "86400"],
+      "2026/scores/USMIQ1/qual": ["max-age=86400", "86400"],
       "2026/matches/USMILIVE": ["max-age=120", "120"],
       "2026/rankings/USMILIVE": ["max-age=120", "120"],
+      "2026/scores/USMILIVE/qual": ["max-age=120", "120"],
     });
   });
 

@@ -103,6 +103,8 @@ function eventBase(ev, status) {
     rank: null,
     teamCount: null,
     opr: null,
+    autoOpr: null,
+    teleopOpr: null,
     oprRank: null,
     matchesPlayed: 0,
     matches: [],
@@ -187,6 +189,32 @@ export async function eventSummary(api, season, ev, team, today) {
   } catch (e) {
     if (!(e instanceof ApiError)) throw e;
   }
+
+  // Auto and teleop OPR from the qualification score details, joined to matches by matchNumber
+  let details = null;
+  try {
+    details = (await api(`${season}/scores/${code}/qual`, undefined, opts)).matchScores || [];
+  } catch (e) {
+    if (!(e instanceof ApiError)) throw e;
+  }
+  if (details) {
+    const byNumber = new Map(details.map((d) => [d.matchNumber, d]));
+    const auto = [], teleop = [];
+    for (const m of scored) {
+      if (!isQual(m) || typeof m.matchNumber !== "number" || !byNumber.has(m.matchNumber)) continue;
+      const entries = byNumber.get(m.matchNumber).alliances || [];
+      for (const color of ["red", "blue"]) {
+        const ts = allianceTeams(m, color);
+        const a = entries.find((x) => (x.alliance || "").toLowerCase() === color);
+        if (!ts.length || !a) continue;
+        if (typeof a.autoPoints === "number") auto.push([ts, a.autoPoints]);
+        if (typeof a.teleopPoints === "number") teleop.push([ts, a.teleopPoints]);
+      }
+    }
+    const autoOprs = computeOpr(auto), teleopOprs = computeOpr(teleop);
+    if (autoOprs.has(team)) out.autoOpr = round2(autoOprs.get(team));
+    if (teleopOprs.has(team)) out.teleopOpr = round2(teleopOprs.get(team));
+  }
   return out;
 }
 
@@ -204,26 +232,31 @@ export async function teamSummary(api, season, team, today = todayUtc()) {
     return a < b ? -1 : a > b ? 1 : 0;
   });
 
-  // Each event with stats costs 2 calls; past the budget, events keep their details but no stats
+  // Each event with stats costs 3 calls (matches, rankings, scores);
+  // past the budget, events keep their details but no stats
   let budget = MAX_OUTBOUND - 2;
   const summaries = await Promise.all(sorted.map((ev) => {
     const status = eventStatus(ev, today);
     if (status !== "upcoming") {
-      if (budget < 2) return eventBase(ev, status);
-      budget -= 2;
+      if (budget < 3) return eventBase(ev, status);
+      budget -= 3;
     }
     return eventSummary(api, season, ev, team, today);
   }));
 
   let w = 0, l = 0, t = 0;
   const oprs = [];
+  let latest = null; // the last event with a total OPR supplies the season-latest phase OPRs
   for (const e of summaries) {
     if (e.record) {
       w += e.record.wins;
       l += e.record.losses;
       t += e.record.ties;
     }
-    if (e.opr !== null) oprs.push(e.opr);
+    if (e.opr !== null) {
+      oprs.push(e.opr);
+      latest = e;
+    }
   }
 
   return {
@@ -244,6 +277,8 @@ export async function teamSummary(api, season, team, today = todayUtc()) {
       record: { wins: w, losses: l, ties: t },
       bestOpr: oprs.length ? Math.max(...oprs) : null,
       latestOpr: oprs.length ? oprs.at(-1) : null,
+      latestAutoOpr: latest ? latest.autoOpr : null,
+      latestTeleopOpr: latest ? latest.teleopOpr : null,
       avgOpr: oprs.length ? round2(oprs.reduce((s, x) => s + x, 0) / oprs.length) : null,
       eventsPlayed: summaries.filter((e) => e.status !== "upcoming").length,
       eventsUpcoming: summaries.filter((e) => e.status === "upcoming").length,

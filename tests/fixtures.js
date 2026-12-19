@@ -42,8 +42,19 @@ export const MATCHES = [
   match([], [], 0, 0), // empty alliances: no equations
 ];
 
+/** A score-details entry for qual match `matchNumber`: [auto, teleop] points per alliance. */
+export function matchScore(matchNumber, [redAuto, redTeleop], [blueAuto, blueTeleop]) {
+  return {
+    matchLevel: "QUALIFICATION", matchSeries: 0, matchNumber, randomization: 0,
+    alliances: [
+      { alliance: "Red", autoPoints: redAuto, teleopPoints: redTeleop },
+      { alliance: "Blue", autoPoints: blueAuto, teleopPoints: blueTeleop },
+    ],
+  };
+}
+
 /** A fake ftcGet(path, params) answering like the FTC API for one team. */
-export function fakeApi({ rankings, rankingsError, teams, events, matches } = {}) {
+export function fakeApi({ rankings, rankingsError, scores, scoresError, teams, events, matches } = {}) {
   return vi.fn(async (path) => {
     if (path.endsWith("/teams")) return { teams: teams ?? [{ teamNumber: 1, nameShort: "Bots" }] };
     if (path.endsWith("/events")) return { events: events ?? [EVENT_FUTURE, EVENT_PAST] };
@@ -56,6 +67,10 @@ export function fakeApi({ rankings, rankingsError, teams, events, matches } = {}
           { teamNumber: 2, rank: 1 }, { teamNumber: 3 }, { teamNumber: 4 }, { teamNumber: 5 },
         ],
       };
+    }
+    if (path.includes("/scores/")) {
+      if (scoresError) throw scoresError;
+      return { matchScores: scores ?? [] };
     }
     throw new Error(`unexpected path ${path}`);
   });

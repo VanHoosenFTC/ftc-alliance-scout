@@ -196,7 +196,7 @@ describe("handler", () => {
     expect(caches.default.puts).toHaveLength(1);
   });
 
-  it("summary budget: at most 50 upstream fetches, stats on the first 24 events only", async () => {
+  it("summary budget: at most 50 upstream fetches, stats on the first 16 events only", async () => {
     const events = Array.from({ length: 30 }, (_, i) => ({
       ...EVENT_PAST,
       code: `EV${String(i).padStart(2, "0")}`,
@@ -210,21 +210,23 @@ describe("handler", () => {
     expect(fetch).toHaveBeenCalledTimes(50);
     const s = JSON.parse(body);
     expect(s.events.map((e) => e.code)).toEqual(events.map((e) => e.code).reverse());
-    for (const e of s.events.slice(0, 24)) {
+    for (const e of s.events.slice(0, 16)) {
       expect(e.record).toEqual({ wins: 3, losses: 1, ties: 1 });
       expect(e.opr).not.toBeNull();
       expect(e.matches).toHaveLength(5);
     }
-    for (const e of s.events.slice(24)) {
+    for (const e of s.events.slice(16)) {
       expect(e).toMatchObject({ status: "completed", name: "Past Qualifier", record: null, rank: null,
-        teamCount: null, opr: null, oprRank: null, matchesPlayed: 0, matches: [] });
+        teamCount: null, opr: null, autoOpr: null, teleopOpr: null, oprRank: null, matchesPlayed: 0,
+        matches: [] });
       expect(e).not.toHaveProperty("qualRecord");
     }
     expect(s.stats.eventsPlayed).toBe(30);
-    expect(s.stats.record).toEqual({ wins: 72, losses: 24, ties: 24 });
+    expect(s.stats.record).toEqual({ wins: 48, losses: 16, ties: 16 });
     const fetched = fetch.mock.calls.map(([url]) => url);
-    expect(fetched.some((url) => url.endsWith("/EV24"))).toBe(false);
-    expect(fetched.some((url) => url.endsWith("/EV23"))).toBe(true);
+    expect(fetched.some((url) => url.includes("/EV16"))).toBe(false);
+    expect(fetched.some((url) => url.endsWith("/EV15"))).toBe(true);
+    expect(fetched.some((url) => url.endsWith("/scores/EV15/qual"))).toBe(true);
   });
 });
 
@@ -238,7 +240,7 @@ describe("request log", () => {
     expect(line).toMatchObject({ route: "/api/team/:n/summary", team: 1, status: 200, rateLimited: false });
     expect(typeof line.totalMs).toBe("number");
     expect(line.ftc.map((c) => c.path)).toEqual(["2026/teams?teamNumber=1", "2026/events?teamNumber=1",
-      "2026/matches/USMIQ1", "2026/rankings/USMIQ1"]);
+      "2026/matches/USMIQ1", "2026/rankings/USMIQ1", "2026/scores/USMIQ1/qual"]);
     for (const c of line.ftc) {
       expect(c).toMatchObject({ cache: "miss", status: 200 });
       expect(c.path.startsWith("2026/")).toBe(true);
@@ -248,7 +250,7 @@ describe("request log", () => {
 
     await get("/api/team/1/summary");
     const [again] = logLines();
-    expect(again.ftc).toHaveLength(4);
+    expect(again.ftc).toHaveLength(5);
     for (const c of again.ftc) expect(c).toMatchObject({ cache: "hit", status: null });
     expect(console.warn).not.toHaveBeenCalled();
   });
