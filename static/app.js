@@ -248,6 +248,7 @@ function eventCard(ev) {
     details = `
       <details class="event-matches" open>
         <summary>Matches (${matches.length + upcoming.length})</summary>
+        ${matches.length + upcoming.length ? MATCH_HELP : ""}
         <div class="match-group-title">Completed (${matches.length})</div>
         ${matches.length ? `<div class="match-list">${matches.map((m, i) => matchRow(m, ev.code, i)).join("")}</div>`
           : '<div class="muted match-empty">No scored matches for this team at this event.</div>'}
@@ -260,6 +261,7 @@ function eventCard(ev) {
     details = `
       <details class="event-matches">
         <summary>Matches (${matches.length})</summary>
+        ${matches.length ? MATCH_HELP : ""}
         ${matches.length ? `<div class="match-list">${matches.map((m, i) => matchRow(m, ev.code, i)).join("")}</div>`
           : '<div class="muted match-empty">No scored matches for this team at this event.</div>'}
       </details>`;
@@ -275,6 +277,9 @@ function eventCard(ev) {
     </div>`;
 }
 
+// Shown under a "Matches" summary when the block has at least one row to tap.
+const MATCH_HELP = '<div class="match-help muted">Tap a match to open it in the alliance builder.</div>';
+
 function matchRow(m, code, index) {
   const teams = (list) => (list && list.length ? list.map(esc).join(", ") : "—");
   const red = esc(m.redScore), blue = esc(m.blueScore);
@@ -288,6 +293,8 @@ function matchRow(m, code, index) {
       </span>
       <span class="match-score">${m.alliance === "red" ? `<b>${red}</b>` : red}-${m.alliance === "blue" ? `<b>${blue}</b>` : blue}</span>
       <span class="match-result ${result}">${esc(m.result)}</span>
+      <span class="match-open" aria-hidden="true"><span class="match-open-label">Alliance builder</span> <span class="match-chevron">›</span></span>
+      <span class="visually-hidden">Open in alliance builder</span>
     </button>`;
 }
 
@@ -308,6 +315,8 @@ function upcomingRow(m, code, index) {
       </span>
       <span class="match-score">${score}</span>
       <span class="match-result"></span>
+      <span class="match-open" aria-hidden="true"><span class="match-open-label">Alliance builder</span> <span class="match-chevron">›</span></span>
+      <span class="visually-hidden">Open in alliance builder</span>
     </button>`;
 }
 
@@ -560,9 +569,9 @@ function renderSlot(i) {
 }
 
 // Predicted alliance scores and margin, as formatted strings; needs every slot ready with an OPR.
-// Sums the OPRs as shown (one decimal), so the scores add up on screen.
+// Sums the OPRs as shown (one decimal), so the scores add up on screen; a negative OPR counts as 0.
 function predictedScores() {
-  const sum = (a, b) => fmtNum(Number(fmtNum(a.opr)) + Number(fmtNum(b.opr)));
+  const sum = (a, b) => fmtNum(contribution(a.opr) + contribution(b.opr));
   const red = sum(slots[0], slots[1]), blue = sum(slots[2], slots[3]);
   return { red, blue, margin: fmtNum(Math.abs(Number(red) - Number(blue))) };
 }
@@ -596,7 +605,8 @@ function renderPrediction() {
     <div class="prediction-bar" role="img" aria-label="${barLabel}" title="${barLabel}">
       <div class="seg red" style="width: ${redPct}%"></div><div class="seg blue" style="width: ${bluePct}%"></div>
     </div>
-    <div class="prediction-verdict">${verdict}</div>`;
+    <div class="prediction-verdict">${verdict}</div>
+    ${slots.some((s) => shown(s.opr) < 0) ? '<div class="muted">Negative OPRs count as 0 in the prediction.</div>' : ""}`;
 }
 
 // Alliance panels: sums and strategy notes, from the OPRs as shown (one decimal).
@@ -608,13 +618,19 @@ const PHASES = [
 ];
 const shown = (x) => Number(fmtNum(x));
 const pct = (part, whole) => Math.round((part / whole) * 100);
+// OPR numbers on screen keep their sign; predictions and strategy sentences count a negative OPR as 0.
+const contribution = (x) => Math.max(0, shown(x));
+// A floored value quoted in a sentence: 0 reads "about 0".
+const quote = (x) => (x === 0 ? "about 0" : fmtNum(x));
 
-// Sum of a phase over an alliance's ready slots; teams without the value are listed in `left`.
-function allianceSum(a, key) {
+// Sum of a phase over an alliance's ready slots, signed or with each value `floored` at 0;
+// teams without the value are listed in `left`.
+function allianceSum(a, key, floored = false) {
   const ready = a.slots.map((i) => slots[i]).filter((s) => s.status === "ready");
   const have = ready.filter((s) => s[key] != null);
+  const value = floored ? contribution : shown;
   return {
-    sum: have.length ? shown(have.reduce((t, s) => t + shown(s[key]), 0)) : null,
+    sum: have.length ? shown(have.reduce((t, s) => t + value(s[key]), 0)) : null,
     left: ready.filter((s) => s[key] == null).map((s) => s.num),
   };
 }
@@ -647,6 +663,7 @@ const WEAK_AUTO_RATIO = 0.5;
 const DEFENSE_RATIO = 0.5;
 
 // Fixed comparison rules; a note is left out unless every number it quotes exists.
+// Every team value and alliance sum is floored at 0 (contribution); signed differences stay signed.
 // Returns the groups Game plan, Autonomous, Teleop and Defense, in that order.
 function strategyNotes(a, other) {
   const [A, B] = a.slots.map((i) => slots[i]);
@@ -660,21 +677,20 @@ function strategyNotes(a, other) {
   const versus = (p) => {
     const phase = p.label.toLowerCase();
     if (!allHave(p.key)) return [];
-    const mine = allianceSum(a, p.key).sum, theirs = allianceSum(other, p.key).sum;
-    if (fmtNum(mine) === fmtNum(theirs)) return [`Even in ${phase} with ${other.name}: ${fmtNum(mine)} each`];
+    const mine = allianceSum(a, p.key, true).sum, theirs = allianceSum(other, p.key, true).sum;
+    if (fmtNum(mine) === fmtNum(theirs)) return [`Even in ${phase} with ${other.name}: ${quote(mine)} each`];
     const diff = mine - theirs;
-    return [`${diff > 0 ? "Stronger" : "Weaker"} in ${phase} than ${other.name}: ${fmtNum(mine)} vs ${fmtNum(theirs)} (${diff > 0 ? "+" : "-"}${fmtNum(Math.abs(diff))})`];
+    return [`${diff > 0 ? "Stronger" : "Weaker"} in ${phase} than ${other.name}: ${quote(mine)} vs ${quote(theirs)} (${diff > 0 ? "+" : "-"}${fmtNum(Math.abs(diff))})`];
   };
 
   // Which partner should lead the phase.
   const lead = (p) => {
     const phase = p.label.toLowerCase();
     if (A[p.key] == null || B[p.key] == null) return [];
-    if (fmtNum(A[p.key]) === fmtNum(B[p.key])) {
-      return [`${Team(A)} and ${team(B)} are even in ${phase}: ${phase} OPR ${fmtNum(A[p.key])} each`];
-    }
-    const [top, next] = shown(A[p.key]) > shown(B[p.key]) ? [A, B] : [B, A];
-    return [`${Team(top)} should take the ${phase} lead: ${phase} OPR ${fmtNum(top[p.key])} vs ${fmtNum(next[p.key])} for ${team(next)}`];
+    const x = contribution(A[p.key]), y = contribution(B[p.key]);
+    if (x === y) return [`${Team(A)} and ${team(B)} are even in ${phase}: ${phase} OPR ${quote(x)} each`];
+    const [top, next] = x > y ? [[A, x], [B, y]] : [[B, y], [A, x]];
+    return [`${Team(top[0])} should take the ${phase} lead: ${phase} OPR ${quote(top[1])} vs ${quote(next[1])} for ${team(next[0])}`];
   };
 
   const plan = [];
@@ -688,7 +704,7 @@ function strategyNotes(a, other) {
     if (allHave("autoOpr") && allHave("teleopOpr")) {
       const diffs = [teleop, auto].map((p) => ({
         phase: p.label.toLowerCase(),
-        d: shown(allianceSum(a, p.key).sum - allianceSum(other, p.key).sum),
+        d: shown(allianceSum(a, p.key, true).sum - allianceSum(other, p.key, true).sum),
       }));
       const signed = (d) => (fmtNum(Math.abs(d)) === "0.0" ? "0.0" : `${d > 0 ? "+" : "-"}${fmtNum(Math.abs(d))}`);
       const byPhase = `teleop ${signed(diffs[0].d)}, auto ${signed(diffs[1].d)}`;
@@ -703,27 +719,28 @@ function strategyNotes(a, other) {
 
   const autoNotes = [...versus(auto), ...lead(auto)];
   if (A.autoOpr != null && B.autoOpr != null) {
-    const [low, high] = shown(A.autoOpr) <= shown(B.autoOpr) ? [A, B] : [B, A];
-    if (shown(high.autoOpr) > 0 && shown(low.autoOpr) < WEAK_AUTO_RATIO * shown(high.autoOpr)) {
-      autoNotes.push(`A reliable, simple auto is ${team(low)}'s quickest gain: auto OPR ${fmtNum(low.autoOpr)} vs ${fmtNum(high.autoOpr)} for ${team(high)}`);
+    const [low, high] = contribution(A.autoOpr) <= contribution(B.autoOpr) ? [A, B] : [B, A];
+    const l = contribution(low.autoOpr), h = contribution(high.autoOpr);
+    if (h > 0 && l < WEAK_AUTO_RATIO * h) {
+      autoNotes.push(`A reliable, simple auto is ${team(low)}'s quickest gain: auto OPR ${quote(l)} vs ${quote(h)} for ${team(high)}`);
     }
   }
 
   const teleopNotes = [...versus(teleop), ...lead(teleop)];
-  if (A.opr != null && B.opr != null && shown(A.opr) > 0 && shown(B.opr) > 0) {
-    const total = shown(A.opr) + shown(B.opr);
-    const [top, low] = shown(A.opr) >= shown(B.opr) ? [A, B] : [B, A];
-    const topShare = pct(shown(top.opr), total);
+  if (A.opr != null && B.opr != null && contribution(A.opr) > 0 && contribution(B.opr) > 0) {
+    const total = contribution(A.opr) + contribution(B.opr);
+    const [top, low] = contribution(A.opr) >= contribution(B.opr) ? [A, B] : [B, A];
+    const topShare = pct(contribution(top.opr), total);
     if (topShare >= 65) {
       teleopNotes.push(`${Team(top)} carries most of the alliance: ${topShare}% of its OPR (${fmtNum(top.opr)} of ${fmtNum(total)})`);
     } else {
-      teleopNotes.push(`${Team(A)} and ${team(B)} share the load: ${pct(shown(A.opr), total)}% (${fmtNum(A.opr)}) and ${pct(shown(B.opr), total)}% (${fmtNum(B.opr)}) of the alliance's OPR`);
+      teleopNotes.push(`${Team(A)} and ${team(B)} share the load: ${pct(contribution(A.opr), total)}% (${fmtNum(A.opr)}) and ${pct(contribution(B.opr), total)}% (${fmtNum(B.opr)}) of the alliance's OPR`);
     }
   }
   const autoShare = (s) => {
     if (s.autoOpr == null || s.teleopOpr == null) return null;
-    const total = shown(s.autoOpr) + shown(s.teleopOpr);
-    return total > 0 ? pct(shown(s.autoOpr), total) : null;
+    const total = contribution(s.autoOpr) + contribution(s.teleopOpr);
+    return total > 0 ? pct(contribution(s.autoOpr), total) : null;
   };
   const [sa, sb] = [autoShare(A), autoShare(B)];
   if (sa != null && sb != null) {
@@ -739,16 +756,16 @@ function strategyNotes(a, other) {
   const defense = [];
   if (allHave("teleopOpr")) {
     const [O1, O2] = other.slots.map((i) => slots[i]);
-    const theirSum = allianceSum(other, "teleopOpr").sum;
-    const target = shown(O1.teleopOpr) >= shown(O2.teleopOpr) ? O1 : O2;
-    const t = shown(target.teleopOpr);
+    const theirSum = allianceSum(other, "teleopOpr", true).sum;
+    const target = contribution(O1.teleopOpr) >= contribution(O2.teleopOpr) ? O1 : O2;
+    const t = contribution(target.teleopOpr);
     if (theirSum > 0 && t > 0) {
       defense.push(`${other.name}'s top teleop scorer is ${team(target)}: teleop OPR ${fmtNum(t)}, ${pct(t, theirSum)}% of ${other.name}'s teleop ${fmtNum(theirSum)}`);
-      const low = shown(A.teleopOpr) < shown(B.teleopOpr) ? A : B;
-      const l = shown(low.teleopOpr);
+      const low = contribution(A.teleopOpr) < contribution(B.teleopOpr) ? A : B;
+      const l = contribution(low.teleopOpr);
       defense.push(l < DEFENSE_RATIO * t
-        ? `${Team(low)} could play defense on ${team(target)}: its teleop OPR ${fmtNum(l)} is under half of ${fmtNum(t)}, so it gives up about ${fmtNum(l)} teleop points`
-        : `Both teams should keep scoring: ${team(low)}'s teleop OPR ${fmtNum(l)} is at least half of ${team(target)}'s ${fmtNum(t)}, so defense would cost more than OPR can show it saves`);
+        ? `${Team(low)} could play defense on ${team(target)}: its teleop OPR ${quote(l)} is under half of ${fmtNum(t)}, so it gives up about ${l === 0 ? "0" : fmtNum(l)} teleop points`
+        : `Both teams should keep scoring: ${team(low)}'s teleop OPR ${quote(l)} is at least half of ${team(target)}'s ${fmtNum(t)}, so defense would cost more than OPR can show it saves`);
       defense.push("OPR can't measure defense, so treat this as a rough call; the game manual's defense rules apply.");
     }
   }
