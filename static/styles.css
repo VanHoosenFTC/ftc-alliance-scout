@@ -144,6 +144,34 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .opr-line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; }
 .opr-point { fill: var(--card); stroke: var(--accent); stroke-width: 2.5; }
 .empty { padding: 16px; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius); text-align: center; }
+.alliance-btn {
+  margin-top: 6px; font: inherit; font-size: 13px; font-weight: 600; padding: 4px 10px; cursor: pointer;
+  color: var(--accent); background: none; border: 1px solid var(--accent); border-radius: 999px;
+}
+.alliance-btn:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+
+.back-btn { padding: 0; margin-bottom: 12px; }
+.alliances { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0; }
+.alliance {
+  background: var(--card); border: 1px solid var(--border); border-top: 4px solid var(--red);
+  border-radius: var(--radius); padding: 14px 16px; display: grid; gap: 12px; align-content: start;
+}
+.alliance.blue { border-top-color: var(--blue); }
+.alliance-title { font-size: 17px; margin: 0; color: var(--red-text); }
+.alliance.blue .alliance-title { color: var(--blue-text); }
+.slot { display: grid; gap: 4px; }
+.slot label { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+.slot input[type=text] { font-size: 16px; padding: 8px 10px; }
+.slot-info { font-size: 14px; min-height: 1.5em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.prediction {
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px;
+}
+.prediction-scores { display: flex; gap: 24px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.prediction .score .k { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+.prediction .score .v { font-size: 28px; font-weight: 700; }
+.prediction .score.red .v, .prediction-verdict .red { color: var(--red-text); }
+.prediction .score.blue .v, .prediction-verdict .blue { color: var(--blue-text); }
+.prediction-verdict { margin-top: 8px; font-size: 18px; font-weight: 700; }
 
 .spinner {
   width: 32px; height: 32px; margin: 0 auto 12px; border-radius: 50%;
@@ -154,6 +182,7 @@ button.primary:disabled { opacity: .6; cursor: default; }
 @media (max-width: 600px) {
   .event { grid-template-columns: 1fr; }
   .event-stats { text-align: left; }
+  .alliances { grid-template-columns: 1fr; }
 }
 @media (max-width: 480px) {
   #team-form { flex-wrap: wrap; }
