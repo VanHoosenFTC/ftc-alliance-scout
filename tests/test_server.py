@@ -1,0 +1,400 @@
+"""Tests for server.py. Run: python3 -m unittest discover -s tests"""
+
+import io
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from datetime import date
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import server  # noqa: E402
+
+TODAY = date(2026, 12, 18)
+
+
+def match(red, blue, red_score, blue_score, level="QUALIFICATION", posted=True):
+    teams = [{"teamNumber": t, "station": f"Red{i + 1}"} for i, t in enumerate(red)]
+    teams += [{"teamNumber": t, "station": f"Blue{i + 1}"} for i, t in enumerate(blue)]
+    return {
+        "tournamentLevel": level,
+        "scoreRedFinal": red_score,
+        "scoreBlueFinal": blue_score,
+        "postResultTime": "2026-11-01T10:00:00" if posted else None,
+        "actualStartTime": None,
+        "teams": teams,
+    }
+
+
+class FakeResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class Credentials(unittest.TestCase):
+    """Base class: sets credentials and clears the cache around each test."""
+
+    def setUp(self):
+        patcher = mock.patch.multiple(server, USERNAME="user", TOKEN="key")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        server._cache.clear()
+        self.addCleanup(server._cache.clear)
+
+
+# ---------------------------------------------------------------- load_env
+
+
+class LoadEnvTests(unittest.TestCase):
+    def test_missing_file_is_ignored(self):
+        server.load_env("/nonexistent/.env")  # no exception
+
+    def test_parses_values_and_skips_comments(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as f:
+            f.write('# comment\n\nNOEQUALS\nFTC_T_A=plain\nFTC_T_B="quoted"\nFTC_T_C=\'single\'\n'
+                    "FTC_T_KEEP=fromfile\n")
+        self.addCleanup(os.unlink, f.name)
+        with mock.patch.dict(os.environ, {"FTC_T_KEEP": "already-set"}):
+            server.load_env(f.name)
+            self.assertEqual(os.environ["FTC_T_A"], "plain")
+            self.assertEqual(os.environ["FTC_T_B"], "quoted")
+            self.assertEqual(os.environ["FTC_T_C"], "single")
+            self.assertEqual(os.environ["FTC_T_KEEP"], "already-set")  # env wins over file
+            self.assertNotIn("NOEQUALS", os.environ)
+        for k in ("FTC_T_A", "FTC_T_B", "FTC_T_C"):
+            os.environ.pop(k, None)
+
+
+# ---------------------------------------------------------------- ftc_get
+
+
+class FtcGetTests(Credentials):
+    def test_requires_credentials(self):
+        with mock.patch.multiple(server, USERNAME="", TOKEN=""):
+            with self.assertRaises(server.ApiError) as cm:
+                server.ftc_get("2026/teams")
+        self.assertEqual(cm.exception.status, 503)
+
+    def test_sends_basic_auth_builds_query_and_caches(self):
+        body = json.dumps({"teams": [1]}).encode()
+        with mock.patch.object(server.urllib.request, "urlopen",
+                               return_value=FakeResponse(body)) as urlopen:
+            first = server.ftc_get("/2026/teams", {"teamNumber": 25819, "page": None})
+            second = server.ftc_get("/2026/teams", {"teamNumber": 25819, "page": None})
+        self.assertEqual(first, {"teams": [1]})
+        self.assertIs(first, second)
+        urlopen.assert_called_once()
+        req = urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, f"{server.API_BASE}/2026/teams?teamNumber=25819")
+        self.assertEqual(req.get_header("Authorization"), "Basic dXNlcjprZXk=")  # user:key
+
+    def test_expired_cache_refetches(self):
+        responses = [FakeResponse(b'{"n": 1}'), FakeResponse(b'{"n": 2}')]
+        with mock.patch.object(server.urllib.request, "urlopen", side_effect=responses), \
+                mock.patch.object(server, "CACHE_TTL", 0):
+            self.assertEqual(server.ftc_get("2026/events")["n"], 1)
+            self.assertEqual(server.ftc_get("2026/events")["n"], 2)
+
+    def test_empty_body_is_empty_dict(self):
+        with mock.patch.object(server.urllib.request, "urlopen", return_value=FakeResponse(b"  ")):
+            self.assertEqual(server.ftc_get("2026/events"), {})
+
+    def http_error(self, code):
+        return urllib.error.HTTPError("u", code, "msg", {}, io.BytesIO(b"details here"))
+
+    def test_401_names_credentials(self):
+        with mock.patch.object(server.urllib.request, "urlopen", side_effect=self.http_error(401)):
+            with self.assertRaises(server.ApiError) as cm:
+                server.ftc_get("2026/events")
+        self.assertEqual(cm.exception.status, 401)
+        self.assertIn("credentials", cm.exception.message)
+
+    def test_other_http_error_passes_status_and_detail(self):
+        with mock.patch.object(server.urllib.request, "urlopen", side_effect=self.http_error(500)):
+            with self.assertRaises(server.ApiError) as cm:
+                server.ftc_get("2026/events")
+        self.assertEqual(cm.exception.status, 500)
+        self.assertIn("details here", cm.exception.message)
+
+    def test_network_error_is_502(self):
+        with mock.patch.object(server.urllib.request, "urlopen",
+                               side_effect=urllib.error.URLError("no route")):
+            with self.assertRaises(server.ApiError) as cm:
+                server.ftc_get("2026/events")
+        self.assertEqual(cm.exception.status, 502)
+        self.assertIn("no route", cm.exception.message)
+
+
+# ---------------------------------------------------------------- analytics
+
+
+class SolveLinearTests(unittest.TestCase):
+    def test_solves_with_pivoting(self):
+        # first pivot is 0, forcing a row swap
+        x = server.solve_linear([[0, 1], [2, 1]], [3, 5])
+        self.assertAlmostEqual(x[0], 1.0)
+        self.assertAlmostEqual(x[1], 3.0)
+
+    def test_singular_column_gives_zero(self):
+        x = server.solve_linear([[1, 0], [0, 0]], [4, 0])
+        self.assertEqual(x, [4.0, 0.0])
+
+
+class ComputeOprTests(unittest.TestCase):
+    def test_empty(self):
+        self.assertEqual(server.compute_opr([]), {})
+
+    def test_recovers_exact_contributions(self):
+        true = {1: 10, 2: 20, 3: 30, 4: 40}
+        pairs = [(1, 2), (3, 4), (1, 3), (2, 4), (1, 4), (2, 3)]
+        alliances = [(list(p), sum(true[t] for t in p)) for p in pairs]
+        opr = server.compute_opr(alliances)
+        for team, value in true.items():
+            self.assertAlmostEqual(opr[team], value, places=3)
+
+
+class MatchHelperTests(unittest.TestCase):
+    def test_alliance_teams_skips_missing_numbers_and_stations(self):
+        m = {"teams": [{"teamNumber": 1, "station": "Red1"}, {"teamNumber": None, "station": "Red2"},
+                       {"teamNumber": 3, "station": None}, {"teamNumber": 4, "station": "blue1"}]}
+        self.assertEqual(server.alliance_teams(m, "red"), [1])
+        self.assertEqual(server.alliance_teams(m, "blue"), [4])
+        self.assertEqual(server.alliance_teams({}, "red"), [])
+
+    def test_is_scored(self):
+        self.assertTrue(server.is_scored(match([1], [2], 5, 3)))
+        self.assertFalse(server.is_scored(match([1], [2], 5, 3, posted=False)))
+        self.assertFalse(server.is_scored(match([1], [2], None, 3)))
+        started = match([1], [2], 5, 3, posted=False)
+        started["actualStartTime"] = "2026-11-01T09:00:00"
+        self.assertTrue(server.is_scored(started))
+
+    def test_parse_date(self):
+        self.assertEqual(server.parse_date("2026-11-01T00:00:00"), date(2026, 11, 1))
+        self.assertEqual(server.parse_date("2026-11-01T00:00:00Z"), date(2026, 11, 1))
+        self.assertIsNone(server.parse_date(None))
+        self.assertIsNone(server.parse_date("not a date"))
+
+    def test_event_status(self):
+        def ev(start, end=None):
+            return {"dateStart": start, "dateEnd": end}
+        self.assertEqual(server.event_status(ev("2027-01-10T00:00:00"), TODAY), "upcoming")
+        self.assertEqual(server.event_status(ev("2026-11-01T00:00:00", "2026-11-02T00:00:00"), TODAY), "completed")
+        self.assertEqual(server.event_status(ev("2026-12-17T00:00:00", "2026-12-19T00:00:00"), TODAY), "live")
+        self.assertEqual(server.event_status(ev("2026-11-01T00:00:00"), TODAY), "completed")  # no end date
+        self.assertEqual(server.event_status(ev(None), TODAY), "live")
+
+
+# ---------------------------------------------------------------- summaries
+
+
+EVENT_PAST = {"code": "USMIQ1", "name": "Past Qualifier", "typeName": "Qualifier",
+              "dateStart": "2026-11-01T00:00:00", "dateEnd": "2026-11-01T00:00:00",
+              "venue": "Gym", "city": "Rochester", "stateprov": "MI", "country": "USA"}
+EVENT_FUTURE = {"code": "USMIQ9", "name": "Future Qualifier", "remote": False,
+                "dateStart": "2027-01-10T00:00:00", "dateEnd": "2027-01-10T00:00:00"}
+
+MATCHES = [
+    match([1, 2], [3, 4], 100, 50),                        # team 1 wins
+    match([3, 1], [2, 4], 40, 90),                         # team 1 loses
+    match([1, 4], [2, 3], 70, 70),                         # tie
+    match([2, 3], [1, 4], 60, 80),                         # team 1 wins on blue
+    match([2, 4], [3, 5], 55, 45),                         # team 1 not playing
+    match([1, 2], [3, 4], 120, 30, level="PLAYOFF"),       # counts for record, not OPR
+    match([1, 2], [3, 4], None, None, posted=False),       # unplayed: ignored
+    match([], [], 0, 0),                                   # empty alliances: no equations
+]
+
+
+def fake_api(rankings=None, rankings_error=None, teams=None, events=None):
+    def fake(path, params=None):
+        if path.endswith("/teams"):
+            return {"teams": teams if teams is not None else [{"teamNumber": 1, "nameShort": "Bots"}]}
+        if path.endswith("/events"):
+            return {"events": events if events is not None else [EVENT_FUTURE, EVENT_PAST]}
+        if "/matches/" in path:
+            return {"matches": MATCHES}
+        if "/rankings/" in path:
+            if rankings_error:
+                raise rankings_error
+            return {"rankings": rankings if rankings is not None else
+                    [{"teamNumber": 1, "rank": 2, "wins": 2, "losses": 1, "ties": 1},
+                     {"teamNumber": 2, "rank": 1}, {"teamNumber": 3}, {"teamNumber": 4}, {"teamNumber": 5}]}
+        raise AssertionError(f"unexpected path {path}")
+    return fake
+
+
+class EventSummaryTests(unittest.TestCase):
+    def test_upcoming_event_has_no_stats_and_skips_api(self):
+        with mock.patch.object(server, "ftc_get", side_effect=AssertionError("no calls")):
+            s = server.event_summary(2026, EVENT_FUTURE, 1, TODAY)
+        self.assertEqual(s["status"], "upcoming")
+        self.assertIsNone(s["record"])
+        self.assertIsNone(s["opr"])
+
+    def test_completed_event_record_rank_and_opr(self):
+        with mock.patch.object(server, "ftc_get", side_effect=fake_api()):
+            s = server.event_summary(2026, EVENT_PAST, 1, TODAY)
+        self.assertEqual(s["status"], "completed")
+        self.assertEqual(s["record"], {"wins": 3, "losses": 1, "ties": 1})
+        self.assertEqual(s["matchesPlayed"], 5)
+        self.assertEqual(s["rank"], 2)
+        self.assertEqual(s["qualRecord"], {"wins": 2, "losses": 1, "ties": 1})
+        self.assertEqual(s["teamCount"], 5)
+        self.assertIsNotNone(s["opr"])
+        self.assertTrue(1 <= s["oprRank"] <= 5)
+        self.assertEqual(s["city"], "Rochester")
+
+    def test_team_without_matches_or_ranking(self):
+        with mock.patch.object(server, "ftc_get", side_effect=fake_api()):
+            s = server.event_summary(2026, EVENT_PAST, 999, TODAY)
+        self.assertEqual(s["record"], {"wins": 0, "losses": 0, "ties": 0})
+        self.assertIsNone(s["opr"])
+        self.assertIsNone(s["oprRank"])
+        self.assertIsNone(s["rank"])
+        self.assertEqual(s["teamCount"], 5)  # from rankings
+
+    def test_empty_rankings_keep_opr_team_count(self):
+        with mock.patch.object(server, "ftc_get", side_effect=fake_api(rankings=[])):
+            s = server.event_summary(2026, EVENT_PAST, 1, TODAY)
+        self.assertEqual(s["teamCount"], 5)  # teams seen in qualification matches
+        self.assertIsNone(s["rank"])
+
+    def test_rankings_error_is_tolerated(self):
+        err = server.ApiError(500, "boom")
+        with mock.patch.object(server, "ftc_get", side_effect=fake_api(rankings_error=err)):
+            s = server.event_summary(2026, EVENT_PAST, 1, TODAY)
+        self.assertIsNone(s["rank"])
+        self.assertIsNotNone(s["opr"])
+
+
+class TeamTests(unittest.TestCase):
+    def test_team_info_not_registered(self):
+        with mock.patch.object(server, "ftc_get", side_effect=fake_api(teams=[])):
+            with self.assertRaises(server.ApiError) as cm:
+                server.team_info(2026, 42)
+        self.assertEqual(cm.exception.status, 404)
+
+    def test_team_summary_sorts_events_and_totals(self):
+        with mock.patch.object(server, "ftc_get", side_effect=fake_api()), \
+                mock.patch.object(server, "date", mock.Mock(today=mock.Mock(return_value=TODAY))):
+            s = server.team_summary(2026, 1)
+        self.assertEqual(s["team"]["number"], 1)
+        self.assertEqual(s["team"]["name"], "Bots")
+        self.assertEqual([e["code"] for e in s["events"]], ["USMIQ1", "USMIQ9"])
+        st = s["stats"]
+        self.assertEqual(st["record"], {"wins": 3, "losses": 1, "ties": 1})
+        self.assertEqual(st["eventsPlayed"], 1)
+        self.assertEqual(st["eventsUpcoming"], 1)
+        self.assertEqual(st["bestOpr"], s["events"][0]["opr"])
+        self.assertEqual(st["latestOpr"], st["bestOpr"])
+
+    def test_team_summary_without_events(self):
+        with mock.patch.object(server, "ftc_get", side_effect=fake_api(events=[])):
+            s = server.team_summary(2026, 1)
+        self.assertEqual(s["events"], [])
+        self.assertIsNone(s["stats"]["bestOpr"])
+        self.assertIsNone(s["stats"]["avgOpr"])
+
+
+# ---------------------------------------------------------------- HTTP
+
+
+class HandlerTests(Credentials):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def setUp(self):
+        super().setUp()
+        quiet = mock.patch.object(server.sys, "stderr", io.StringIO())
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def get(self, path):
+        try:
+            with urllib.request.urlopen(self.base + path) as r:
+                return r.status, r.headers.get("Content-Type"), r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers.get("Content-Type"), e.read().decode()
+
+    def test_config(self):
+        status, ctype, body = self.get("/api/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(ctype, "application/json")
+        self.assertEqual(json.loads(body), {"season": server.SEASON, "configured": True})
+
+    def test_team_and_summary(self):
+        with mock.patch.object(server, "ftc_get", side_effect=fake_api()):
+            status, _, body = self.get("/api/team/1?season=2025")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["nameShort"], "Bots")
+            status, _, body = self.get("/api/team/1/summary")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["team"]["number"], 1)
+
+    def test_api_error_status_passes_through(self):
+        with mock.patch.object(server, "ftc_get", side_effect=fake_api(teams=[])):
+            status, _, body = self.get("/api/team/42")
+        self.assertEqual(status, 404)
+        self.assertIn("not registered", json.loads(body)["error"])
+
+    def test_unexpected_error_is_500(self):
+        with mock.patch.object(server, "ftc_get", side_effect=RuntimeError("kaboom")):
+            status, _, body = self.get("/api/team/1")
+        self.assertEqual(status, 500)
+        self.assertIn("kaboom", json.loads(body)["error"])
+
+    def test_unknown_api_route_is_404(self):
+        status, _, body = self.get("/api/nope")
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body)["error"], "Not found")
+
+    def test_static_file_and_spa_fallback(self):
+        status, _, body = self.get("/app.js")
+        self.assertEqual(status, 200)
+        self.assertIn("STORAGE_KEY", body)
+        status, ctype, body = self.get("/some/client/route")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", ctype)
+        self.assertIn("<!DOCTYPE html>", body)
+
+
+class MainTests(unittest.TestCase):
+    def test_main_warns_without_credentials_and_serves(self):
+        fake_server = mock.Mock()
+        with mock.patch.multiple(server, USERNAME="", TOKEN=""), \
+                mock.patch.object(server, "ThreadingHTTPServer", return_value=fake_server) as cls, \
+                mock.patch("builtins.print") as printed:
+            server.main()
+        cls.assert_called_once_with(("127.0.0.1", server.PORT), server.Handler)
+        fake_server.serve_forever.assert_called_once()
+        self.assertIn("WARNING", printed.call_args_list[0].args[0])
+
+    def test_main_with_credentials_does_not_warn(self):
+        with mock.patch.multiple(server, USERNAME="u", TOKEN="t"), \
+                mock.patch.object(server, "ThreadingHTTPServer"), \
+                mock.patch("builtins.print") as printed:
+            server.main()
+        self.assertEqual(printed.call_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
