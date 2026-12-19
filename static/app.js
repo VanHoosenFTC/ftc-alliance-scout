@@ -329,18 +329,29 @@ function oprChart(events, teamNumber) {
         ? `<text class="opr-label" x="${r(x(i))}" y="${H - bottom + 18}" text-anchor="end" transform="rotate(-${tilt} ${r(x(i))} ${H - bottom + 18})">${esc(e.code)}</text>`
         : `<text class="opr-label" x="${r(x(i))}" y="${H - 8}" text-anchor="middle">${esc(e.code)}</text>`}`).join("");
   // Value labels go above each point, below a valley, and alternate when
-  // crowded; either way they flip back inside the plot when they would leave it.
+  // crowded, switching sides when they would hit the previous label; either way
+  // they flip back inside the plot when they would leave it.
   const valueW = Math.max(...pts.map((e) => fmtNum(e.opr).length)) * 8;
   const crowded = pts.length > 1 && gap < valueW + 4;
+  // Estimated label box: about 8 units per character, baseline - 13 to + 3.
+  const box = (i, base) => {
+    const w = fmtNum(pts[i].opr).length * 8;
+    return { x1: x(i) - w / 2, x2: x(i) + w / 2, y1: base - 13, y2: base + 3 };
+  };
+  const hits = (a, b) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
+  let prev = null;
   const values = pts.map((e, i) => {
     const cy = y(e.opr);
     let below = crowded
       ? i % 2 === 1
       : i > 0 && i < pts.length - 1 && e.opr < pts[i - 1].opr && e.opr < pts[i + 1].opr;
+    if (crowded && prev && hits(box(i, below ? cy + 20 : cy - 10), prev)) below = !below;
     if (!below && cy - 10 - 13 < 0) below = true;
     if (below && cy + 20 > H - bottom) below = false;
+    const base = below ? cy + 20 : cy - 10;
+    prev = box(i, base);
     return `
-      <text class="opr-value" x="${r(x(i))}" y="${r(below ? cy + 20 : cy - 10)}" text-anchor="middle">${fmtNum(e.opr)}</text>`;
+      <text class="opr-value" x="${r(x(i))}" y="${r(base)}" text-anchor="middle">${fmtNum(e.opr)}</text>`;
   }).join("");
 
   return `
