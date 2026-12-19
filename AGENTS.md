@@ -11,12 +11,17 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   the FTC Events API with Basic auth kept server-side, and builds team
   summaries: record, OPR (least squares over qualification match scores) and
   past or upcoming events, with each past event's match results for the team.
+  Each event also holds `autoOpr`/`teleopOpr`, and `stats` holds
+  `latestAutoOpr`/`latestTeleopOpr`, from the same least squares over the
+  qualification score details (`{season}/scores/{code}/qual`,
+  `autoPoints`/`teleopPoints`, penalties excluded). Each event with stats costs
+  3 calls (matches, rankings, scores), so stats cover at most 16 events.
   A scheduled handler loads the season's team list into Workers KV, and
   `/api/teams/search` matches teams by number prefix or name against that stored
   list. `index.js` routes `/api/*` and holds the `scheduled` handler, `ftc.js` is
   the API client (Basic auth from Worker secrets, responses cached with the Cache
-  API for `CACHE_TTL`, or `CACHE_TTL_FINAL` for matches and rankings of ended
-  events; `opts.cache === false` skips the Cache API), `summary.js` holds the
+  API for `CACHE_TTL`, or `CACHE_TTL_FINAL` for matches, rankings and score
+  details of ended events; `opts.cache === false` skips the Cache API), `summary.js` holds the
   analytics and summaries, and `teams.js` the team-list walk and search.
   `index.js` writes one JSON log line per `/api/*` request (route, team, status,
   time and each FTC call), plus a `console.warn` for each FTC 429, and one per
@@ -45,7 +50,9 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   event's "Matches" list, which prefills the match's red and blue teams with the
   viewed team in slot 1 of its own alliance: two Red and two Blue team slots,
   each loading the team's `/api/team/:n/summary`, and a prediction from the OPR
-  sums, using each team's OPR at this event or else the season's latest.
+  sums, using each team's OPR at this event or else the season's latest. Each
+  alliance panel shows each team's total, auto and teleop OPR, the alliance
+  sums, and rule-based strategy notes.
   `styles.css` holds the design tokens in `:root`.
   `index.html` has a static footer that credits the FTC Events API; it must stay
   outside `<main id="app">` so it shows on every view.
