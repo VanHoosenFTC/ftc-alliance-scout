@@ -1,34 +1,116 @@
 # ftc-alliance-scout
 
-Alliance scouting app for FIRST Tech Challenge, built on the
-[FTC Events API](https://ftc-events.firstinspires.org/api-docs/index.html).
-It defaults to the **BIOBUZZ** season (2026–2027).
+ftc-alliance-scout helps FIRST Tech Challenge teams self-scout their past matches
+and build winning strategies for upcoming matches. Pick your team to see its record,
+OPR and match results event by event, then plan alliances with predicted scores and
+strategy notes. It is built on the
+[FTC Events API](https://ftc-events.firstinspires.org/api-docs/index.html) and
+defaults to the **BIOBUZZ** season (2026–2027).
 
-## Setup
+## Features
 
-The backend in `src/` is a Cloudflare Worker, which serves `static/` as Workers
-static assets.
+Self-scouting:
 
-1. Request an API key at https://ftc-events.firstinspires.org/services/API.
-2. `npm ci`
-3. `cp .dev.vars.example .dev.vars` and fill in `FTC_API_USERNAME` and `FTC_API_TOKEN`.
-4. `npx wrangler dev`, then open the URL it prints (http://localhost:8787 by default).
+- **Team picker** with autocomplete by team number or name. Your team is saved in
+  `localStorage`, so the app opens on it next time.
+- **Top nav** with "My team" and "Alliance builder".
+- **Team page** with the season record and OPR, and an **OPR-by-event chart** with
+  labelled points.
+- **Past events**, newest first, each with the team's rank, record, OPR and match
+  results. **Upcoming events** are listed too.
+- **Live events**, shown only while one is live, with the event's completed matches.
 
-## Tests
+Strategy:
+
+- **Upcoming-match predictions**: a live event card lists the team's upcoming
+  qualification matches, each with a predicted score from the OPRs at that event.
+- **Alliance builder** with two Red and two Blue slots. Open it empty from the nav, or
+  prefilled from any match row. Each panel shows every team's total, auto and teleop
+  OPR, plus the alliance sums.
+- **Prediction bar**: a predicted score for each alliance with a red/blue bar.
+- **Strategy notes** for each alliance, rule-based from the OPRs and grouped as
+  Game plan, Autonomous, Teleop and Defense.
+
+## Run it locally
+
+The backend in `src/` is a Cloudflare Worker, which also serves the front end in
+`static/` as Workers static assets.
+
+1. Install Node.js 22 or later (with npm), and request an FTC Events API key at
+   https://ftc-events.firstinspires.org/services/API.
+2. Clone the repo and install the dev tools:
+   ```bash
+   git clone https://github.com/VanHoosenFTC/ftc-alliance-scout.git
+   cd ftc-alliance-scout
+   npm ci
+   ```
+3. `cp .dev.vars.example .dev.vars`, then fill in `FTC_API_USERNAME` and
+   `FTC_API_TOKEN`. `.dev.vars` is gitignored: never commit it.
+4. `npx wrangler dev --test-scheduled`, then open http://localhost:8787.
+5. Fill the local team list by requesting `http://localhost:8787/__scheduled`, for
+   example with `curl http://localhost:8787/__scheduled`, until the `wrangler dev`
+   log shows `"status":"complete"`. This takes a few requests. Team search returns
+   503 until then.
+
+Local dev keeps its KV data in `.wrangler/`. Never add `--remote` for local dev: it
+runs against production resources. Without `.dev.vars`, the pages still load but team
+data (`/api/team/*`) returns 503.
+
+### Tests
+
+```bash
+npm test
+```
+
+runs the Vitest suite. Before you open a pull request, run the full check, the same
+one the software factory runs:
 
 ```bash
 bash factory/checks.sh
 ```
 
-This runs `npm ci` and the Vitest suite. It fails if line or branch coverage
-drops below 90%.
+This runs `npm ci` and Vitest with coverage over `src/`. It fails if line or branch
+coverage drops below 90%. Tests mock the FTC API and never call it. The front end in
+`static/` has no tests.
 
-To run the tests on their own: `npm test`.
+## Contributing
 
-## Software factory
+To make a change by hand:
 
-GitHub issues labeled `factory` can be built automatically. Run `/factory run`
-in Claude Code; `AGENTS.md` has the details.
+1. Fork the repo (or create a branch, if you have write access) and make your change.
+2. Add Vitest tests in `tests/` for any new `src/` behaviour, so line and branch
+   coverage stay at or above 90%. Tests mock the FTC API and never call it. For a
+   `static/` change, check it by hand in `npx wrangler dev`.
+3. Run `bash factory/checks.sh`.
+4. Open a pull request against `main` that describes the change and links any issue.
+
+`AGENTS.md` describes the layout and conventions. The main ones:
+
+- No runtime npm dependencies in `src/`: Workers and Web-standard APIs only.
+- Stay within the Workers free plan: no paid bindings, and at most 50 subrequests
+  (outbound calls) per invocation.
+- Credentials come only from Worker secrets or `.dev.vars`, and never leave the
+  server: not in responses, logs or the front end.
+- Any API string rendered with `innerHTML` in `static/app.js` goes through `esc()`.
+
+## Request a feature or report a bug
+
+Found a bug or have an idea? [Open a GitHub issue](https://github.com/VanHoosenFTC/ftc-alliance-scout/issues).
+
+- A maintainer applies the `factory` label to issues that are ready to build.
+- The software factory then builds each labeled issue as its own pull request (one PR
+  per issue), which a maintainer reviews.
+- The factory may ask questions on the issue first and label it `factory:needs-info`.
+  Replying helps it move.
+
+Tips for a good issue:
+
+- **Bug**: the steps to reproduce it, the team number or event, and what you expected
+  to happen.
+- **Feature**: the problem it solves for a team.
+
+For maintainers: run `/factory run` in Claude Code to build the labeled issues;
+`AGENTS.md` has the details.
 
 ## How it works
 
@@ -49,7 +131,7 @@ in Claude Code; `AGENTS.md` has the details.
 |---|---|
 | `GET /api/config` | Season and whether credentials are configured |
 | `GET /api/team/:num` | Team info (also checks the team is registered) |
-| `GET /api/team/:num/summary` | Team, season stats, and past and upcoming events with rank, record and OPR |
+| `GET /api/team/:num/summary` | Team, season stats, and past, live and upcoming events with rank, record, OPR and auto/teleop OPR; a live event also lists `upcomingMatches` with predicted scores |
 | `GET /api/teams/search?q=` | Teams in the current season only, by number prefix or name substring; up to 10 results. Returns 503 until the scheduled job has loaded the team list for the first time |
 
 Add `?season=YYYY` to the team endpoints to use a different season. A `season` that
@@ -60,9 +142,9 @@ isn't a number returns 400.
 The app deploys as one Cloudflare Worker; `wrangler.toml` holds its config.
 
 1. Log in: `npx wrangler login`.
-2. Before the first deploy, create the KV namespace for the team list:
-   `npx wrangler kv namespace create TEAM_LIST`. Paste the `id` it prints into the
-   `[[kv_namespaces]]` entry in `wrangler.toml`, replacing `REPLACE_WITH_KV_NAMESPACE_ID`.
+2. Before the first deploy, create your own KV namespace for the team list:
+   `npx wrangler kv namespace create TEAM_LIST`. Replace the `id` in the
+   `[[kv_namespaces]]` entry in `wrangler.toml` with the `id` it prints.
 3. Set the FTC API credentials as Worker secrets:
    `npx wrangler secret put FTC_API_USERNAME` and `npx wrangler secret put FTC_API_TOKEN`.
    The first deploy or secret put creates the Worker named in `wrangler.toml`.
@@ -76,6 +158,18 @@ The Cache API only works on a custom domain, not on `workers.dev`.
 
 Settings that aren't secret (`FTC_SEASON`, `CACHE_TTL`, `CACHE_TTL_FINAL`) are
 `[vars]` in `wrangler.toml`.
+
+### Previews
+
+With Workers Builds, each non-production branch gets a Preview with its own
+workers.dev URL (`preview_urls = true`). Previews don't inherit production settings:
+they use `[previews.vars]` and a separate `PREVIEW_TEAM_LIST` namespace, bound as
+`TEAM_LIST` in `[[previews.kv_namespaces]]`. Crons don't run in Previews, so that
+namespace needs a one-time copy of production's `teams:<season>` key for search to
+work. Preview FTC secrets are set in the Preview base config
+(`npx wrangler preview base-config secret`). A fork creates its own preview namespace
+and replaces the `id` in `[[previews.kv_namespaces]]` with it. Never point `previews`
+at production resources.
 
 ### Team list schedule
 
