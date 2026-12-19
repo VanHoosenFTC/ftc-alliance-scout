@@ -103,7 +103,7 @@ describe("eventSummary", () => {
     expect(s.city).toBe("Rochester");
   });
 
-  it("has the same fields and defaults as server.py", async () => {
+  it("has the expected fields and defaults", async () => {
     const s = await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY);
     expect(Object.keys(s)).toEqual(["code", "name", "type", "remote", "dateStart", "dateEnd", "venue",
       "city", "stateprov", "country", "status", "record", "rank", "teamCount", "opr", "oprRank",
