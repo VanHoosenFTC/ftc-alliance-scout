@@ -36,9 +36,13 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   single-page-app fallback; only `/api/*` (and `/__scheduled`, so
   `--test-scheduled` can reach the cron handler) runs the Worker first. `[vars]` holds
   `FTC_SEASON`, `CACHE_TTL` and `CACHE_TTL_FINAL`; `[[kv_namespaces]]` binds the
-  `TEAM_LIST` namespace (its id is a placeholder until a human creates the
-  namespace); `[triggers] crons` runs the team-list walk every 10 minutes;
-  `[observability]` enables Workers Logs.
+  `TEAM_LIST` namespace; `[triggers] crons` runs the team-list walk every 10 minutes;
+  `[observability]` enables Workers Logs. `[previews.vars]` and
+  `[[previews.kv_namespaces]]` configure Workers Previews (one per branch): the same
+  vars, and `TEAM_LIST` bound to the separate `PREVIEW_TEAM_LIST` namespace, which
+  holds a one-time copy of production's `teams:<season>` because crons don't run in
+  Previews. Preview FTC secrets live in the Preview base config. Never point
+  `previews` at production resources.
 - `package.json`: dev tools only (`wrangler`, `vitest`, `@vitest/coverage-v8`),
   with `package-lock.json` committed.
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.

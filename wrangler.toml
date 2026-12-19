@@ -25,11 +25,9 @@ CACHE_TTL = "120"
 CACHE_TTL_FINAL = "86400" # matches and rankings of events that ended before today
 
 # The season's team list, written by the scheduled walk and read by /api/teams/search.
-# Create the namespace once with `npx wrangler kv namespace create TEAM_LIST` and paste the id it
-# prints here, replacing the placeholder.
 [[kv_namespaces]]
 binding = "TEAM_LIST"
-id = "79098888197f4092891d0b19f1b3bc6b" # placeholder: not a real namespace id
+id = "79098888197f4092891d0b19f1b3bc6b"
 
 # Every 10 minutes: walk up to 40 pages of the season's team list into TEAM_LIST
 [triggers]
@@ -38,3 +36,16 @@ crons = ["*/10 * * * *"]
 # Workers Logs: the one JSON log line per /api/* request and per scheduled run
 [observability]
 enabled = true
+
+# Previews (one per non-production branch, built by Workers Builds) don't inherit production
+# settings. Crons and routes are production-only, so nothing walks the team list in a Preview:
+# PREVIEW_TEAM_LIST holds a one-time copy of production's teams:<season> key, so search works.
+# FTC secrets for Previews live in the Preview base config (`wrangler preview base-config secret`).
+[previews.vars]
+FTC_SEASON = "2026"
+CACHE_TTL = "120"
+CACHE_TTL_FINAL = "86400"
+
+[[previews.kv_namespaces]]
+binding = "TEAM_LIST"
+id = "58696d3b98c84c67aec1f6c300b2422b" # PREVIEW_TEAM_LIST
