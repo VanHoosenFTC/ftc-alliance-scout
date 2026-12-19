@@ -121,7 +121,7 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .match {
   display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 12px; align-items: center;
   padding: 6px 10px; border-left: 4px solid var(--red); border-radius: 6px; background: var(--bg);
-  font-size: 12px; font-variant-numeric: tabular-nums;
+  font-size: 13px; font-variant-numeric: tabular-nums;
 }
 .match.blue { border-left-color: var(--blue); }
 .match-name { font-weight: 600; }
