@@ -78,7 +78,9 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   else its season latest. It has two Red and two Blue team slots, each loading
   the team's `/api/team/:n/summary`, and a prediction from the OPR sums. Each
   alliance panel shows each team's total, auto and teleop OPR, the alliance
-  sums, and rule-based strategy notes.
+  sums, and rule-based strategy notes grouped as Game plan, Autonomous, Teleop
+  and Defense, with the thresholds as named constants in `app.js`
+  (`WEAK_AUTO_RATIO`, `DEFENSE_RATIO`).
   `styles.css` holds the design tokens in `:root`.
   `index.html` has a static footer that credits the FTC Events API; it must stay
   outside `<main id="app">` so it shows on every view.

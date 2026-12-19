@@ -559,6 +559,14 @@ function renderSlot(i) {
   }
 }
 
+// Predicted alliance scores and margin, as formatted strings; needs every slot ready with an OPR.
+// Sums the OPRs as shown (one decimal), so the scores add up on screen.
+function predictedScores() {
+  const sum = (a, b) => fmtNum(Number(fmtNum(a.opr)) + Number(fmtNum(b.opr)));
+  const red = sum(slots[0], slots[1]), blue = sum(slots[2], slots[3]);
+  return { red, blue, margin: fmtNum(Math.abs(Number(red) - Number(blue))) };
+}
+
 function renderPrediction() {
   const missing = slots.map((s, i) => {
     if (s.status === "loading") return `${SLOT_NAMES[i]} is loading`;
@@ -571,10 +579,7 @@ function renderPrediction() {
     out.innerHTML = `<div class="muted">No prediction yet. Waiting on: ${missing.join("; ")}.</div>`;
     return;
   }
-  // Sums the OPRs as shown (one decimal), so the scores add up on screen.
-  const sum = (a, b) => fmtNum(Number(fmtNum(a.opr)) + Number(fmtNum(b.opr)));
-  const red = sum(slots[0], slots[1]), blue = sum(slots[2], slots[3]);
-  const margin = fmtNum(Math.abs(Number(red) - Number(blue)));
+  const { red, blue, margin } = predictedScores();
   const verdict = red === blue
     ? "Predicted tie"
     : `<span class="${Number(red) > Number(blue) ? "red" : "blue"}">${Number(red) > Number(blue) ? "Red" : "Blue"}</span> wins by ${margin}`;
@@ -631,54 +636,90 @@ function renderAlliance(a) {
     notes.innerHTML = '<p class="muted">Strategy notes appear once both teams are loaded.</p>';
     return;
   }
-  const list = strategyNotes(a, ALLIANCES.find((o) => o !== a));
-  notes.innerHTML = list.length
-    ? `<ul class="notes">${list.map((n) => `<li>${n}</li>`).join("")}</ul>`
+  const groups = strategyNotes(a, ALLIANCES.find((o) => o !== a)).filter((g) => g.notes.length);
+  notes.innerHTML = groups.length
+    ? groups.map((g) => `<h4>${g.heading}</h4><ul class="notes">${g.notes.map((n) => `<li>${n}</li>`).join("")}</ul>`).join("")
     : '<p class="muted">No notes: the numbers they need are missing.</p>';
 }
 
+// Thresholds for the weak-auto and defense notes: "under half".
+const WEAK_AUTO_RATIO = 0.5;
+const DEFENSE_RATIO = 0.5;
+
 // Fixed comparison rules; a note is left out unless every number it quotes exists.
+// Returns the groups Game plan, Autonomous, Teleop and Defense, in that order.
 function strategyNotes(a, other) {
   const [A, B] = a.slots.map((i) => slots[i]);
   const team = (s) => `team ${esc(s.num)}`;
   const Team = (s) => `Team ${esc(s.num)}`;
-  const notes = [];
-
   const all = [...a.slots, ...other.slots].map((i) => slots[i]);
-  for (const p of PHASES.slice(1)) {
+  const allHave = (key) => all.every((s) => s.status === "ready" && s[key] != null);
+  const [auto, teleop] = PHASES.slice(1);
+
+  // "Stronger/Weaker/Even in <phase>" against the other alliance.
+  const versus = (p) => {
     const phase = p.label.toLowerCase();
-    if (!all.every((s) => s.status === "ready" && s[p.key] != null)) continue;
+    if (!allHave(p.key)) return [];
     const mine = allianceSum(a, p.key).sum, theirs = allianceSum(other, p.key).sum;
-    if (fmtNum(mine) === fmtNum(theirs)) {
-      notes.push(`Even in ${phase} with ${other.name}: ${fmtNum(mine)} each`);
-    } else {
-      const diff = mine - theirs;
-      notes.push(`${diff > 0 ? "Stronger" : "Weaker"} in ${phase} than ${other.name}: ${fmtNum(mine)} vs ${fmtNum(theirs)} (${diff > 0 ? "+" : "-"}${fmtNum(Math.abs(diff))})`);
+    if (fmtNum(mine) === fmtNum(theirs)) return [`Even in ${phase} with ${other.name}: ${fmtNum(mine)} each`];
+    const diff = mine - theirs;
+    return [`${diff > 0 ? "Stronger" : "Weaker"} in ${phase} than ${other.name}: ${fmtNum(mine)} vs ${fmtNum(theirs)} (${diff > 0 ? "+" : "-"}${fmtNum(Math.abs(diff))})`];
+  };
+
+  // Which partner should lead the phase.
+  const lead = (p) => {
+    const phase = p.label.toLowerCase();
+    if (A[p.key] == null || B[p.key] == null) return [];
+    if (fmtNum(A[p.key]) === fmtNum(B[p.key])) {
+      return [`${Team(A)} and ${team(B)} are even in ${phase}: ${phase} OPR ${fmtNum(A[p.key])} each`];
+    }
+    const [top, next] = shown(A[p.key]) > shown(B[p.key]) ? [A, B] : [B, A];
+    return [`${Team(top)} should take the ${phase} lead: ${phase} OPR ${fmtNum(top[p.key])} vs ${fmtNum(next[p.key])} for ${team(next)}`];
+  };
+
+  const plan = [];
+  if (allHave("opr")) {
+    const scores = predictedScores();
+    const [mine, theirs] = a.color === "red" ? [scores.red, scores.blue] : [scores.blue, scores.red];
+    const tie = mine === theirs, ahead = Number(mine) > Number(theirs);
+    let note = tie
+      ? `Even with ${other.name}: predicted ${mine} each`
+      : `${ahead ? "Ahead of" : "Behind"} ${other.name} by ${scores.margin} (predicted ${mine} vs ${theirs})`;
+    if (allHave("autoOpr") && allHave("teleopOpr")) {
+      const diffs = [teleop, auto].map((p) => ({
+        phase: p.label.toLowerCase(),
+        d: shown(allianceSum(a, p.key).sum - allianceSum(other, p.key).sum),
+      }));
+      const signed = (d) => (fmtNum(Math.abs(d)) === "0.0" ? "0.0" : `${d > 0 ? "+" : "-"}${fmtNum(Math.abs(d))}`);
+      const byPhase = `teleop ${signed(diffs[0].d)}, auto ${signed(diffs[1].d)}`;
+      const sameSign = tie ? [] : diffs.filter((x) => (ahead ? x.d > 0 : x.d < 0));
+      const most = sameSign.find((x) => sameSign.every((y) => y === x || Math.abs(x.d) > Math.abs(y.d)));
+      note += most
+        ? `; most of the ${ahead ? "lead" : "gap"} is in ${most.phase} (${byPhase})`
+        : `; by phase: ${byPhase}`;
+    }
+    plan.push(note);
+  }
+
+  const autoNotes = [...versus(auto), ...lead(auto)];
+  if (A.autoOpr != null && B.autoOpr != null) {
+    const [low, high] = shown(A.autoOpr) <= shown(B.autoOpr) ? [A, B] : [B, A];
+    if (shown(high.autoOpr) > 0 && shown(low.autoOpr) < WEAK_AUTO_RATIO * shown(high.autoOpr)) {
+      autoNotes.push(`A reliable, simple auto is ${team(low)}'s quickest gain: auto OPR ${fmtNum(low.autoOpr)} vs ${fmtNum(high.autoOpr)} for ${team(high)}`);
     }
   }
 
+  const teleopNotes = [...versus(teleop), ...lead(teleop)];
   if (A.opr != null && B.opr != null && shown(A.opr) > 0 && shown(B.opr) > 0) {
     const total = shown(A.opr) + shown(B.opr);
     const [top, low] = shown(A.opr) >= shown(B.opr) ? [A, B] : [B, A];
     const topShare = pct(shown(top.opr), total);
     if (topShare >= 65) {
-      notes.push(`${Team(top)} carries most of the alliance: ${topShare}% of its OPR (${fmtNum(top.opr)} of ${fmtNum(total)})`);
+      teleopNotes.push(`${Team(top)} carries most of the alliance: ${topShare}% of its OPR (${fmtNum(top.opr)} of ${fmtNum(total)})`);
     } else {
-      notes.push(`${Team(A)} and ${team(B)} share the load: ${pct(shown(A.opr), total)}% (${fmtNum(A.opr)}) and ${pct(shown(B.opr), total)}% (${fmtNum(B.opr)}) of the alliance's OPR`);
+      teleopNotes.push(`${Team(A)} and ${team(B)} share the load: ${pct(shown(A.opr), total)}% (${fmtNum(A.opr)}) and ${pct(shown(B.opr), total)}% (${fmtNum(B.opr)}) of the alliance's OPR`);
     }
   }
-
-  for (const p of PHASES.slice(1)) {
-    const phase = p.label.toLowerCase();
-    if (A[p.key] == null || B[p.key] == null) continue;
-    if (fmtNum(A[p.key]) === fmtNum(B[p.key])) {
-      notes.push(`${Team(A)} and ${team(B)} are even in ${phase}: ${phase} OPR ${fmtNum(A[p.key])} each`);
-    } else {
-      const [lead, next] = shown(A[p.key]) > shown(B[p.key]) ? [A, B] : [B, A];
-      notes.push(`${Team(lead)} should take the ${phase} lead: ${phase} OPR ${fmtNum(lead[p.key])} vs ${fmtNum(next[p.key])} for ${team(next)}`);
-    }
-  }
-
   const autoShare = (s) => {
     if (s.autoOpr == null || s.teleopOpr == null) return null;
     const total = shown(s.autoOpr) + shown(s.teleopOpr);
@@ -687,13 +728,37 @@ function strategyNotes(a, other) {
   const [sa, sb] = [autoShare(A), autoShare(B)];
   if (sa != null && sb != null) {
     if (sa === sb) {
-      notes.push(`${Team(A)} and ${team(B)} have a similar split: ${sa}% of auto + teleop OPR from auto each`);
+      teleopNotes.push(`${Team(A)} and ${team(B)} have a similar split: ${sa}% of auto + teleop OPR from auto each`);
     } else {
       const [more, less] = sa > sb ? [[A, sa], [B, sb]] : [[B, sb], [A, sa]];
-      notes.push(`${Team(more[0])} leans more on auto than ${team(less[0])}: ${more[1]}% vs ${less[1]}% of auto + teleop OPR`);
+      teleopNotes.push(`${Team(more[0])} leans more on auto than ${team(less[0])}: ${more[1]}% vs ${less[1]}% of auto + teleop OPR`);
     }
   }
-  return notes;
+
+  // Defense: the other alliance's top teleop scorer, and whether this alliance's lower teleop scorer should guard it.
+  const defense = [];
+  if (allHave("teleopOpr")) {
+    const [O1, O2] = other.slots.map((i) => slots[i]);
+    const theirSum = allianceSum(other, "teleopOpr").sum;
+    const target = shown(O1.teleopOpr) >= shown(O2.teleopOpr) ? O1 : O2;
+    const t = shown(target.teleopOpr);
+    if (theirSum > 0 && t > 0) {
+      defense.push(`${other.name}'s top teleop scorer is ${team(target)}: teleop OPR ${fmtNum(t)}, ${pct(t, theirSum)}% of ${other.name}'s teleop ${fmtNum(theirSum)}`);
+      const low = shown(A.teleopOpr) < shown(B.teleopOpr) ? A : B;
+      const l = shown(low.teleopOpr);
+      defense.push(l < DEFENSE_RATIO * t
+        ? `${Team(low)} could play defense on ${team(target)}: its teleop OPR ${fmtNum(l)} is under half of ${fmtNum(t)}, so it gives up about ${fmtNum(l)} teleop points`
+        : `Both teams should keep scoring: ${team(low)}'s teleop OPR ${fmtNum(l)} is at least half of ${team(target)}'s ${fmtNum(t)}, so defense would cost more than OPR can show it saves`);
+      defense.push("OPR can't measure defense, so treat this as a rough call; the game manual's defense rules apply.");
+    }
+  }
+
+  return [
+    { heading: "Game plan", notes: plan },
+    { heading: "Autonomous", notes: autoNotes },
+    { heading: "Teleop", notes: teleopNotes },
+    { heading: "Defense", notes: defense },
+  ];
 }
 
 slots.forEach((_, i) => {
