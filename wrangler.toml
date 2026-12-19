@@ -29,7 +29,7 @@ CACHE_TTL_FINAL = "86400" # matches and rankings of events that ended before tod
 # prints here, replacing the placeholder.
 [[kv_namespaces]]
 binding = "TEAM_LIST"
-id = "REPLACE_WITH_KV_NAMESPACE_ID" # placeholder: not a real namespace id
+id = "79098888197f4092891d0b19f1b3bc6b" # placeholder: not a real namespace id
 
 # Every 10 minutes: walk up to 40 pages of the season's team list into TEAM_LIST
 [triggers]
