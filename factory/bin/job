@@ -84,6 +84,49 @@ def gh_json(*args):
     return json.loads(gh(*args))
 
 
+def note(msg):
+    print(f"job: {msg}", file=sys.stderr)
+
+
+CREDENTIAL_KEYS = ("FTC_API_USERNAME", "FTC_API_TOKEN")
+
+
+def copy_credentials(src_dir, dest_dir):
+    """Give a new worktree the FTC credentials: src_dir's .dev.vars, or else the
+    two FTC keys from a legacy .env. Notes name files, never their contents."""
+    dev_vars, env, out = src_dir / ".dev.vars", src_dir / ".env", dest_dir / ".dev.vars"
+    path = dev_vars
+    try:
+        if dev_vars.exists():
+            data = dev_vars.read_bytes()
+            done = "copied .dev.vars into the worktree"
+        else:
+            values = {}
+            if env.exists():
+                path = env
+                for line in env.read_text(errors="replace").splitlines():
+                    line = line.strip()
+                    if line.startswith("export "):
+                        line = line[len("export "):].lstrip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, value = line.split("=", 1)
+                    values[key.strip()] = value.strip()
+            if not all(values.get(k) for k in CREDENTIAL_KEYS):
+                note(f"no FTC credentials found for the worktree in {dev_vars} or {env}")
+                return
+            data = "".join(f"{k}={values[k]}\n" for k in CREDENTIAL_KEYS).encode()
+            done = "wrote .dev.vars into the worktree from the FTC keys in .env"
+        path = out
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(data)
+        note(done)
+    except OSError as e:
+        note(f"couldn't copy FTC credentials into the worktree ({path}: {e.strerror})")
+
+
 _operator = None
 
 
@@ -407,6 +450,7 @@ def advance(job, stage):
             run(["git", "fetch", "origin", BASE])
             Path(job["worktree"]).parent.mkdir(parents=True, exist_ok=True)
             run(["git", "worktree", "add", "-b", job["branch"], job["worktree"], f"origin/{BASE}"])
+            copy_credentials(REPO, Path(job["worktree"]))
 
     elif old == "needs-info":
         require_slot(job["id"])

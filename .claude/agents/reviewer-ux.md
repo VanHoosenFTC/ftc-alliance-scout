@@ -42,6 +42,13 @@ the server you started, by the PID listening on your port
 (`lsof -tiTCP:<port> -sTCP:LISTEN`); other jobs run dev servers too, so
 never kill by process name.
 
+FTC API credentials are in the worktree's `.dev.vars`, which the factory copies
+in when it creates the worktree. Checks that need live data should use real
+teams through `npx wrangler dev`. Never print, log, paste into a report or
+`review-ux.md`, or commit the credential values. If `.dev.vars` is missing,
+`/api/team/*` returns 503: say so in your report instead of passing a live-data
+check on mocked data.
+
 ## What to look for
 
 - The flow does what the spec promises, with no dead ends.

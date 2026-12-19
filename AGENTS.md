@@ -98,9 +98,12 @@ npm ci
 ```
 
 The app needs FTC API credentials in `.dev.vars` (`FTC_API_USERNAME`,
-`FTC_API_TOKEN`; see `.dev.vars.example`). `.dev.vars` is gitignored; when
-deployed, the Worker reads them from Worker secrets. In a factory worktree, copy
-it from the main checkout: `[ -f ../../.dev.vars ] && cp ../../.dev.vars .dev.vars`.
+`FTC_API_TOKEN`; see `.dev.vars.example`), the one local credentials file.
+`.dev.vars` is gitignored; when deployed, the Worker reads them from Worker
+secrets. `factory/bin/job` copies the main checkout's `.dev.vars` into each new
+factory worktree, or, if there is none, writes the two FTC keys from a legacy
+`.env`. In an older worktree without it, copy it by hand from the main checkout:
+`[ -f ../../.dev.vars ] && cp ../../.dev.vars .dev.vars`.
 Without it the pages still load, but `/api/team/*` returns 503.
 
 ## Dev server
@@ -151,7 +154,8 @@ To run the tests on their own: `npm test`.
 intake → spec → build → gate → review → approve, one PR per issue. State is in
 `factory/jobs/` (gitignored); `factory/bin/job` is its only writer. Checks:
 `factory/checks.sh`. Dashboard: `cd factory && python3 -m http.server 8100`, then
-open http://localhost:8100/dashboard.html (port 8000 is the app's default).
+open http://localhost:8100/dashboard.html (the app's default port is 8787, from
+`wrangler dev`).
 
 Each job works in its own git worktree, a full checkout of the repo at
 `.worktrees/<job-id>` (gitignored). A tool run from the repo root that doesn't

@@ -80,6 +80,13 @@ command you ran and its result, or what the page showed.
   you're done. Stop only the server on your port (`lsof -tiTCP:<port>
   -sTCP:LISTEN`); other jobs run dev servers too, so never kill by process name.
 
+FTC API credentials are in the worktree's `.dev.vars`, which the factory copies
+in when it creates the worktree. Acceptance checks that need live data should
+use real teams through `npx wrangler dev`. Never print, log, paste into a
+report or build.md, or commit the credential values. If `.dev.vars` is missing,
+`/api/team/*` returns 503: say so in your report instead of passing a live-data
+check on mocked data.
+
 ## Commit, push, PR
 
 - Commit on the job branch with short one-line messages in the style of
