@@ -2,6 +2,7 @@
 
 import { ApiError, MAX_OUTBOUND } from "./ftc.js";
 
+const EVENT_COST = 9; // worst-case subrequests for one event's stats
 const get = (obj, key) => obj[key] ?? null;
 const round2 = (x) => Number(x.toFixed(2));
 const isQual = (m) => ["QUALIFICATION", "QUAL"].includes((m.tournamentLevel || "").toUpperCase());
@@ -232,17 +233,28 @@ export async function teamSummary(api, season, team, today = todayUtc()) {
     return a < b ? -1 : a > b ? 1 : 0;
   });
 
-  // Each event with stats costs 3 calls (matches, rankings, scores);
-  // past the budget, events keep their details but no stats
-  let budget = MAX_OUTBOUND - 2;
-  const summaries = await Promise.all(sorted.map((ev) => {
+  // An event with stats costs at most 9 subrequests (3 calls: matches, rankings, scores; each a cache
+  // match, fetch and put). Past events run in date-order batches sized to the client's remaining budget;
+  // events that never fit keep their details but no stats. Upcoming events make no calls.
+  // Without api.remaining, a local worst-case count stands in (6 for the team and events calls).
+  let local = MAX_OUTBOUND - 6;
+  const remaining = typeof api.remaining === "function" ? () => api.remaining() : () => local;
+  const past = [];
+  const summaries = sorted.map((ev, i) => {
     const status = eventStatus(ev, today);
-    if (status !== "upcoming") {
-      if (budget < 3) return eventBase(ev, status);
-      budget -= 3;
-    }
-    return eventSummary(api, season, ev, team, today);
-  }));
+    if (status !== "upcoming") past.push(i);
+    return eventBase(ev, status);
+  });
+  for (let next = 0; next < past.length;) {
+    const fit = Math.floor(remaining() / EVENT_COST);
+    if (fit < 1) break;
+    const batch = past.slice(next, next + fit);
+    next += batch.length;
+    local -= EVENT_COST * batch.length;
+    await Promise.all(batch.map(async (i) => {
+      summaries[i] = await eventSummary(api, season, sorted[i], team, today);
+    }));
+  }
 
   let w = 0, l = 0, t = 0;
   const oprs = [];

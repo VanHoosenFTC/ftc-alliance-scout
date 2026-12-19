@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { API_BASE, ApiError, buildUrl, config, createClient } from "../src/ftc.js";
+import { API_BASE, ApiError, MAX_OUTBOUND, buildUrl, config, createClient } from "../src/ftc.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
 
@@ -271,5 +271,88 @@ describe("Cache API", () => {
     expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
     await Promise.all(pending);
     expect(caches.default.puts).toHaveLength(1);
+  });
+});
+
+describe("subrequest budget", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /** Count fetch, cache.match and cache.put calls; fetch answers every URL with { url }. */
+  function counted() {
+    const fetch = vi.fn(async (url) => Response.json({ url }));
+    vi.stubGlobal("fetch", fetch);
+    const match = vi.spyOn(caches.default, "match");
+    const put = vi.spyOn(caches.default, "put");
+    return () => fetch.mock.calls.length + match.mock.calls.length + put.mock.calls.length;
+  }
+
+  it("concurrent cached misses never take one client over 50 subrequests", async () => {
+    const total = counted();
+    const ftcGet = createClient(ENV, { waitUntil: vi.fn() });
+    const results = await Promise.allSettled(Array.from({ length: 30 }, (_, i) => ftcGet(`2026/matches/E${i}`)));
+    expect(total()).toBeLessThanOrEqual(MAX_OUTBOUND);
+    expect(total()).toBe(50); // 16 cached misses (48), then 2 cache-skipping fetches
+    expect(ftcGet.remaining()).toBe(0);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(18);
+    for (const r of results.filter((x) => x.status === "rejected")) expect(r.reason.status).toBe(503);
+  });
+
+  it("remaining() starts at 50, gives back 2 on a hit and 0 on a miss", async () => {
+    counted();
+    const ftcGet = createClient(ENV);
+    expect(ftcGet.remaining()).toBe(50);
+    await ftcGet("2026/events");
+    expect(ftcGet.remaining()).toBe(47); // match, fetch, put
+    await ftcGet("2026/events");
+    expect(ftcGet.remaining()).toBe(46); // match only
+    await ftcGet("2026/teams", { page: 1 }, { cache: false });
+    expect(ftcGet.remaining()).toBe(45); // fetch only
+  });
+
+  it("a failed upstream fetch gives back the put it never made", async () => {
+    respond(new Response("boom", { status: 500 }));
+    const ftcGet = createClient(ENV);
+    await apiError(ftcGet("2026/events"));
+    expect(ftcGet.remaining()).toBe(48);
+    expect(caches.default.puts).toEqual([]);
+  });
+
+  it("with fewer than 3 left a cached call only fetches, and logs a miss", async () => {
+    const total = counted();
+    const calls = [];
+    const ftcGet = createClient(ENV, undefined, calls);
+    for (let i = 0; i < 48; i++) await ftcGet("2026/teams", { page: i }, { cache: false });
+    expect(ftcGet.remaining()).toBe(2);
+    const match = vi.spyOn(caches.default, "match");
+    const put = vi.spyOn(caches.default, "put");
+    expect(await ftcGet("2026/events", undefined, { final: true })).toEqual({ url: `${API_BASE}/2026/events` });
+    expect(match).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    expect(calls.at(-1)).toMatchObject({ path: "2026/events", cache: "miss", status: 200 });
+    expect(ftcGet.remaining()).toBe(1);
+    expect(total()).toBe(49);
+  });
+
+  it("with 0 left a call throws a 503 ApiError and makes no subrequest or log entry", async () => {
+    const total = counted();
+    const calls = [];
+    const ftcGet = createClient(ENV, undefined, calls);
+    for (let i = 0; i < 50; i++) await ftcGet("2026/teams", { page: i }, { cache: false });
+    expect(ftcGet.remaining()).toBe(0);
+    for (const opts of [{}, { cache: false }]) {
+      const err = await apiError(ftcGet("2026/events", undefined, opts));
+      expect(err.status).toBe(503);
+      expect(err.message).toContain("budget of 50 subrequests");
+    }
+    expect(total()).toBe(50);
+    expect(calls).toHaveLength(50);
+  });
+
+  it("budgets are per client", async () => {
+    counted();
+    const a = createClient(ENV);
+    await a("2026/events");
+    expect(a.remaining()).toBe(47);
+    expect(createClient(ENV).remaining()).toBe(50);
   });
 });
