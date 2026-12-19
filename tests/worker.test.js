@@ -196,37 +196,73 @@ describe("handler", () => {
     expect(caches.default.puts).toHaveLength(1);
   });
 
-  it("summary budget: at most 50 upstream fetches, stats on the first 16 events only", async () => {
+  describe("summary budget: at most 50 subrequests, Cache API calls included", () => {
+    // 30 past events, in an API order that differs from date order
     const events = Array.from({ length: 30 }, (_, i) => ({
       ...EVENT_PAST,
       code: `EV${String(i).padStart(2, "0")}`,
       dateStart: `2026-10-${String(i + 1).padStart(2, "0")}T00:00:00`,
       dateEnd: null,
-    })).reverse(); // API order differs from date order
-    const fetch = serveUpstream(fakeApi({ events, matches: MATCHES }));
-    const { status, body } = await get("/api/team/1/summary");
-    expect(status).toBe(200);
-    expect(fetch.mock.calls.length).toBeLessThanOrEqual(50);
-    expect(fetch).toHaveBeenCalledTimes(50);
-    const s = JSON.parse(body);
-    expect(s.events.map((e) => e.code)).toEqual(events.map((e) => e.code).reverse());
-    for (const e of s.events.slice(0, 16)) {
-      expect(e.record).toEqual({ wins: 3, losses: 1, ties: 1 });
-      expect(e.opr).not.toBeNull();
-      expect(e.matches).toHaveLength(5);
+    })).reverse();
+    const byDate = events.map((e) => e.code).reverse();
+
+    /** Fetch the summary and count its subrequests: upstream fetches plus cache.match and cache.put. */
+    async function summary(fetch) {
+      const match = vi.spyOn(caches.default, "match");
+      const put = vi.spyOn(caches.default, "put");
+      const { status, body } = await get("/api/team/1/summary");
+      return { status, s: JSON.parse(body), fetches: fetch.mock.calls.length, matches: match.mock.calls.length,
+        puts: put.mock.calls.length };
     }
-    for (const e of s.events.slice(16)) {
-      expect(e).toMatchObject({ status: "completed", name: "Past Qualifier", record: null, rank: null,
-        teamCount: null, opr: null, autoOpr: null, teleopOpr: null, oprRank: null, matchesPlayed: 0,
-        matches: [] });
-      expect(e).not.toHaveProperty("qualRecord");
+
+    function expectStatsOnFirst(s, n) {
+      expect(s.events.map((e) => e.code)).toEqual(byDate);
+      for (const e of s.events.slice(0, n)) {
+        expect(e.record).toEqual({ wins: 3, losses: 1, ties: 1 });
+        expect(e.opr).not.toBeNull();
+        expect(e.matches).toHaveLength(5);
+      }
+      for (const e of s.events.slice(n)) {
+        expect(e).toMatchObject({ status: "completed", name: "Past Qualifier", record: null, rank: null,
+          teamCount: null, opr: null, autoOpr: null, teleopOpr: null, oprRank: null, matchesPlayed: 0,
+          matches: [] });
+        expect(e).not.toHaveProperty("qualRecord");
+      }
+      expect(s.stats.eventsPlayed).toBe(30);
+      expect(s.stats.record).toEqual({ wins: 3 * n, losses: n, ties: n });
     }
-    expect(s.stats.eventsPlayed).toBe(30);
-    expect(s.stats.record).toEqual({ wins: 48, losses: 16, ties: 16 });
-    const fetched = fetch.mock.calls.map(([url]) => url);
-    expect(fetched.some((url) => url.includes("/EV16"))).toBe(false);
-    expect(fetched.some((url) => url.endsWith("/EV15"))).toBe(true);
-    expect(fetched.some((url) => url.endsWith("/scores/EV15/qual"))).toBe(true);
+
+    it("cold cache: stats on the first 4 events by date only", async () => {
+      const fetch = serveUpstream(fakeApi({ events, matches: MATCHES }));
+      const { status, s, fetches, matches, puts } = await summary(fetch);
+      expect(status).toBe(200);
+      expect(fetches + matches + puts).toBeLessThanOrEqual(50);
+      expect([fetches, matches, puts]).toEqual([14, 14, 14]);
+      expectStatsOnFirst(s, 4);
+      const fetched = fetch.mock.calls.map(([url]) => url);
+      expect(fetched.some((url) => url.includes("/EV04"))).toBe(false);
+      expect(fetched.some((url) => url.endsWith("/scores/EV03/qual"))).toBe(true);
+    });
+
+    it("warm cache: stats on the first 14 events, more than cold", async () => {
+      const fake = fakeApi({ events, matches: MATCHES });
+      const urls = [`${API_BASE}/2026/teams?teamNumber=1`, `${API_BASE}/2026/events?teamNumber=1`,
+        ...byDate.flatMap((c) => [`2026/matches/${c}`, `2026/rankings/${c}`, `2026/scores/${c}/qual`]
+          .map((p) => `${API_BASE}/${p}`))];
+      for (const url of urls) {
+        const u = new URL(url);
+        const params = Object.fromEntries([...u.searchParams].map(([k, v]) => [k, Number(v)]));
+        const data = await fake(u.pathname.replace(/^\/v2\.0\//, ""), params);
+        await caches.default.put(new Request(url), Response.json(data, {
+          headers: { "X-Cached-At": String(Date.now()), "X-Cache-Ttl": "86400" } }));
+      }
+      const fetch = serveUpstream(fake);
+      const { status, s, fetches, matches, puts } = await summary(fetch);
+      expect(status).toBe(200);
+      expect(fetches + matches + puts).toBeLessThanOrEqual(50);
+      expect([fetches, matches, puts]).toEqual([0, 44, 0]);
+      expectStatsOnFirst(s, 14);
+    });
   });
 });
 
