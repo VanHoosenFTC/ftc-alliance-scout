@@ -8,6 +8,12 @@ let lastAction = null;
 function show(view) {
   views.forEach((v) => ($(v).hidden = v !== view));
   $("change-team").hidden = view !== "view-home";
+  $("main-nav").hidden = view === "view-loading" || view === "view-error";
+  const active = view === "view-alliance" ? "nav-alliance" : "nav-team";
+  ["nav-team", "nav-alliance"].forEach((id) => {
+    if (id === active) $(id).setAttribute("aria-current", "page");
+    else $(id).removeAttribute("aria-current");
+  });
 }
 
 function esc(s) {
@@ -194,6 +200,13 @@ $("team-form").addEventListener("submit", async (e) => {
 });
 
 $("change-team").addEventListener("click", showSelect);
+$("nav-team").addEventListener("click", () => {
+  const saved = parseInt(localStorage.getItem(STORAGE_KEY), 10);
+  if (!saved) return showSelect();
+  if (lastSummary && lastSummary.team.number === saved) return show("view-home");
+  loadHome(saved);
+});
+$("nav-alliance").addEventListener("click", () => openAlliance(null));
 $("retry").addEventListener("click", () => lastAction && lastAction());
 
 // ------------------------------------------------------------------ team home
@@ -243,7 +256,6 @@ function eventCard(ev) {
       <div>
         <div class="event-name">${esc(ev.name)}${pills}</div>
         <div class="event-meta">${esc(fmtDates(ev.dateStart, ev.dateEnd))}${where ? " · " + esc(where) : ""}${ev.type ? " · " + esc(ev.type) : ""}</div>
-        <button type="button" class="alliance-btn" data-code="${esc(ev.code)}">Alliance builder</button>
       </div>
       ${stats}
       ${details}
@@ -406,11 +418,10 @@ let allianceEvent = null;
 const slots = SLOT_NAMES.map(() => ({ status: "empty", token: 0 }));
 
 $("home-content").addEventListener("click", (e) => {
-  const btn = e.target.closest(".alliance-btn, button.match");
+  const btn = e.target.closest("button.match");
   if (!btn || !lastSummary) return;
   const ev = lastSummary.events.find((x) => x.code === btn.dataset.code);
   if (!ev) return;
-  if (!btn.classList.contains("match")) return openAlliance(ev);
   const m = (ev.matches || [])[Number(btn.dataset.match)];
   if (m) openAlliance(ev, matchTeams(m));
 });
@@ -425,10 +436,13 @@ function matchTeams(m) {
 
 $("alliance-back").addEventListener("click", () => show("view-home"));
 
+// With no event (from the nav) the builder opens empty and every slot uses season-latest OPRs.
 function openAlliance(ev, teams = []) {
   allianceEvent = ev;
-  $("alliance-title").textContent = ev.name;
-  $("alliance-dates").textContent = fmtDates(ev.dateStart, ev.dateEnd);
+  $("alliance-title").textContent = ev ? ev.name : "Alliance builder";
+  $("alliance-dates").textContent = ev ? fmtDates(ev.dateStart, ev.dateEnd) : "";
+  $("alliance-dates").hidden = !ev;
+  $("alliance-back").hidden = !ev;
   slots.forEach((_, i) => {
     $(`slot-${i}`).value = "";
     setSlot(i, { status: "empty" });
@@ -472,7 +486,7 @@ async function loadSlot(i, num, tried) {
   try {
     const d = await api(`/api/team/${num}/summary`);
     if (slots[i].token !== token) return;
-    const here = d.events.find((x) => x.code === allianceEvent.code && typeof x.opr === "number");
+    const here = allianceEvent && d.events.find((x) => x.code === allianceEvent.code && typeof x.opr === "number");
     const latest = typeof d.stats.latestOpr === "number" ? d.stats.latestOpr : null;
     const numOrNull = (x) => (typeof x === "number" ? x : null);
     setSlot(i, {

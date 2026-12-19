@@ -44,13 +44,16 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.
   `app.js` holds the views and `attachTeamPicker(input, { onSelect })`, a reusable
   team autocomplete for any text input; the team view includes an inline-SVG
-  OPR-by-event chart with each point's OPR labelled. The alliance builder view
-  (`view-alliance`) opens from the
-  "Alliance builder" button on each event card, or from any match row in an
-  event's "Matches" list, which prefills the match's red and blue teams with the
-  viewed team in slot 1 of its own alliance: two Red and two Blue team slots,
-  each loading the team's `/api/team/:n/summary`, and a prediction from the OPR
-  sums, using each team's OPR at this event or else the season's latest. Each
+  OPR-by-event chart with each point's OPR labelled. A top nav in the header
+  has "My team" (the saved team's page, or the picker) and "Alliance builder";
+  `show(view)` hides it on the loading and error views and marks the active item
+  with `aria-current="page"`. The alliance builder view (`view-alliance`) opens
+  empty from the nav's "Alliance builder" item, with no event, so every team uses
+  its season-latest OPR; or from any match row in an event's "Matches" list,
+  which prefills the match's red and blue teams with the viewed team in slot 1 of
+  its own alliance and uses each team's OPR at that event where it played it,
+  else its season latest. It has two Red and two Blue team slots, each loading
+  the team's `/api/team/:n/summary`, and a prediction from the OPR sums. Each
   alliance panel shows each team's total, auto and teleop OPR, the alliance
   sums, and rule-based strategy notes.
   `styles.css` holds the design tokens in `:root`.
