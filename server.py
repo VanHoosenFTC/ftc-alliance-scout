@@ -46,6 +46,8 @@ TOKEN = os.environ.get("FTC_API_TOKEN", "")
 SEASON = int(os.environ.get("FTC_SEASON", "2026"))  # 2026 = BIOBUZZ (2026-2027)
 PORT = int(os.environ.get("PORT", "8000"))
 CACHE_TTL = int(os.environ.get("CACHE_TTL", "120"))
+TEAM_LIST_TTL = 3600  # the season's full team list changes slowly
+TEAM_SEARCH_LIMIT = 10
 
 
 class ApiError(Exception):
@@ -269,6 +271,57 @@ def team_info(season, team):
     return teams[0]
 
 
+_team_lists = {}
+_team_lists_lock = threading.Lock()
+
+
+def team_list(season):
+    """Every team registered for the season, merged across the API's pages."""
+    now = time.time()
+    with _team_lists_lock:
+        hit = _team_lists.get(season)
+        if hit and now - hit[0] < TEAM_LIST_TTL:
+            return hit[1]
+
+    teams = []
+    page, total = 1, 1
+    while page <= total:
+        data = ftc_get(f"{season}/teams", {"page": page})
+        batch = data.get("teams") or []
+        if not batch:
+            break
+        teams.extend(batch)
+        if page == 1:
+            total = data.get("pageTotal") or 1
+        page += 1
+
+    with _team_lists_lock:
+        _team_lists[season] = (now, teams)
+    return teams
+
+
+def search_teams(season, query):
+    """Up to TEAM_SEARCH_LIMIT teams by number prefix or name substring."""
+    q = query.strip()
+    if len(q) < 2 or len(q) > 50:
+        return []
+    if q.isdigit():
+        matches = [t for t in team_list(season) if str(t.get("teamNumber")).startswith(q)]
+    else:
+        needle = q.casefold()
+        matches = [t for t in team_list(season)
+                   if needle in (t.get("nameShort") or "").casefold()
+                   or needle in (t.get("nameFull") or "").casefold()]
+    matches.sort(key=lambda t: (str(t.get("teamNumber")) != q, t.get("teamNumber") or 0))
+    return [{
+        "number": t.get("teamNumber"),
+        "name": t.get("nameShort") or t.get("nameFull"),
+        "city": t.get("city"),
+        "stateProv": t.get("stateProv"),
+        "country": t.get("country"),
+    } for t in matches[:TEAM_SEARCH_LIMIT]]
+
+
 def team_summary(season, team):
     info = team_info(season, team)
     events = ftc_get(f"{season}/events", {"teamNumber": team}).get("events", [])
@@ -345,6 +398,8 @@ class Handler(SimpleHTTPRequestHandler):
             if path == "/api/config":
                 return self.send_json(200, {"season": SEASON,
                                             "configured": bool(USERNAME and TOKEN)})
+            if path == "/api/teams/search":
+                return self.send_json(200, {"teams": search_teams(SEASON, qs.get("q", [""])[0])})
             m = re.fullmatch(r"/api/team/(\d+)", path)
             if m:
                 return self.send_json(200, team_info(season, int(m.group(1))))

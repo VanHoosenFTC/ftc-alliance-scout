@@ -52,6 +52,8 @@ class Credentials(unittest.TestCase):
         self.addCleanup(patcher.stop)
         server._cache.clear()
         self.addCleanup(server._cache.clear)
+        server._team_lists.clear()
+        self.addCleanup(server._team_lists.clear)
 
 
 # ---------------------------------------------------------------- load_env
@@ -348,6 +350,139 @@ class TeamTests(unittest.TestCase):
         self.assertIsNone(s["stats"]["avgOpr"])
 
 
+# ---------------------------------------------------------------- team search
+
+
+def team(number, short=None, full=None, **extra):
+    return {"teamNumber": number, "nameShort": short, "nameFull": full, "city": "Troy",
+            "stateProv": "MI", "country": "USA", "schoolName": "Secret High", **extra}
+
+
+def paged_teams(pages, page_total=None):
+    """Fake ftc_get serving `pages` (a list of team lists) as the teams endpoint."""
+    def fake(path, params=None):
+        assert path.endswith("/teams"), path
+        n = params["page"]
+        data = {"teams": pages[n - 1] if n <= len(pages) else [], "pageCurrent": n}
+        if page_total is not None:
+            data["pageTotal"] = page_total
+        return data
+    return mock.Mock(side_effect=fake)
+
+
+class TeamListTests(Credentials):
+    def test_merges_every_page(self):
+        fake = paged_teams([[team(1)], [team(2), team(3)], [team(4)]], page_total=3)
+        with mock.patch.object(server, "ftc_get", fake):
+            teams = server.team_list(2026)
+        self.assertEqual([t["teamNumber"] for t in teams], [1, 2, 3, 4])
+        self.assertEqual([c.args for c in fake.call_args_list],
+                         [("2026/teams", {"page": 1}), ("2026/teams", {"page": 2}),
+                          ("2026/teams", {"page": 3})])
+
+    def test_missing_page_total_is_one_page(self):
+        fake = paged_teams([[team(1)], [team(2)]])
+        with mock.patch.object(server, "ftc_get", fake):
+            self.assertEqual(len(server.team_list(2026)), 1)
+        fake.assert_called_once()
+
+    def test_stops_on_empty_page(self):
+        fake = paged_teams([[team(1)], [], [team(3)]], page_total=3)
+        with mock.patch.object(server, "ftc_get", fake):
+            self.assertEqual([t["teamNumber"] for t in server.team_list(2026)], [1])
+        self.assertEqual(fake.call_count, 2)
+
+    def test_cached_within_ttl(self):
+        fake = paged_teams([[team(1)], [team(2)]], page_total=2)
+        with mock.patch.object(server, "ftc_get", fake):
+            first = server.team_list(2026)
+            self.assertIs(server.team_list(2026), first)
+            server.search_teams(2026, "12")
+        self.assertEqual(fake.call_count, 2)
+
+    def test_reloaded_after_ttl(self):
+        fake = paged_teams([[team(1)]], page_total=1)
+        with mock.patch.object(server, "ftc_get", fake), \
+                mock.patch.object(server.time, "time", side_effect=[1000, 1000 + 3599, 1000 + 3600]):
+            server.team_list(2026)
+            server.team_list(2026)
+            self.assertEqual(fake.call_count, 1)
+            server.team_list(2026)
+        self.assertEqual(fake.call_count, 2)
+
+    def test_failed_page_is_not_cached(self):
+        ok = paged_teams([[team(1)], [team(2)]], page_total=2)
+        calls = []
+
+        def flaky(path, params=None):
+            calls.append(params["page"])
+            if len(calls) == 2:
+                raise server.ApiError(500, "boom")
+            return ok(path, params)
+        with mock.patch.object(server, "ftc_get", side_effect=flaky):
+            with self.assertRaises(server.ApiError) as cm:
+                server.team_list(2026)
+            self.assertEqual(cm.exception.status, 500)
+            self.assertEqual(server._team_lists, {})
+            self.assertEqual(len(server.team_list(2026)), 2)
+        self.assertEqual(calls, [1, 2, 1, 2])
+
+
+class SearchTeamsTests(Credentials):
+    TEAMS = [
+        team(25819, "Buzz Bots", "Troy High Buzz Bots"),
+        team(2581, "Robo Hive"),
+        team(258, None, "Full Name Only"),
+        team(12580, "Gear Heads", "Rochester ROBOTICS Club"),
+        team(3258, "Other"),
+    ]
+
+    def search(self, query, teams=None):
+        with mock.patch.object(server, "team_list", return_value=teams or self.TEAMS) as tl:
+            return server.search_teams(2026, query), tl
+
+    def test_number_prefix(self):
+        results, _ = self.search("2581")
+        self.assertEqual([r["number"] for r in results], [2581, 25819])
+
+    def test_exact_number_first(self):
+        results, _ = self.search("258")
+        self.assertEqual([r["number"] for r in results], [258, 2581, 25819])
+        results, _ = self.search(" 25819 ")
+        self.assertEqual([r["number"] for r in results], [25819])
+
+    def test_name_match_is_case_insensitive_on_both_names(self):
+        results, _ = self.search("ROBO")
+        self.assertEqual([r["number"] for r in results], [2581, 12580])  # nameShort, nameFull
+        results, _ = self.search("troy high")
+        self.assertEqual([r["number"] for r in results], [25819])
+        results, _ = self.search("full name")
+        self.assertEqual([r["number"] for r in results], [258])
+
+    def test_result_keys_and_name_fallback(self):
+        results, _ = self.search("full name")
+        self.assertEqual(results, [{"number": 258, "name": "Full Name Only", "city": "Troy",
+                                    "stateProv": "MI", "country": "USA"}])
+        results, _ = self.search("buzz")
+        self.assertEqual(results[0]["name"], "Buzz Bots")
+        results, _ = self.search("99", teams=[{"teamNumber": 99}])
+        self.assertEqual(results, [{"number": 99, "name": None, "city": None,
+                                    "stateProv": None, "country": None}])
+
+    def test_capped_at_limit_in_number_order(self):
+        teams = [team(n, f"Team {n}") for n in range(140, 100, -1)]  # API order is descending
+        results, _ = self.search("team", teams)
+        self.assertEqual(len(results), server.TEAM_SEARCH_LIMIT)
+        self.assertEqual([r["number"] for r in results], list(range(101, 111)))
+
+    def test_short_and_long_queries_skip_api(self):
+        with mock.patch.object(server, "ftc_get", side_effect=AssertionError("no calls")):
+            for q in ("", "   ", "a", " 2 ", "x" * 51):
+                self.assertEqual(server.search_teams(2026, q), [])
+        results, _ = self.search("x" * 50)
+        self.assertEqual(results, [])
+
+
 # ---------------------------------------------------------------- HTTP
 
 
@@ -417,6 +552,42 @@ class HandlerTests(Credentials):
         self.assertEqual(status, 200)
         self.assertIn("text/html", ctype)
         self.assertIn("<!DOCTYPE html>", body)
+
+    def test_team_search(self):
+        fake = paged_teams([[team(25819, "Buzz Bots"), team(2581, "Hive")]], page_total=1)
+        with mock.patch.object(server, "ftc_get", fake):
+            status, ctype, body = self.get("/api/teams/search?q=258&season=2019")
+        self.assertEqual(status, 200)
+        self.assertEqual(ctype, "application/json")
+        self.assertEqual([t["number"] for t in json.loads(body)["teams"]], [2581, 25819])
+        self.assertNotIn("Secret High", body)
+        self.assertEqual(fake.call_args.args, (f"{server.SEASON}/teams", {"page": 1}))
+
+    def test_team_search_without_query(self):
+        with mock.patch.object(server, "ftc_get", side_effect=AssertionError("no calls")):
+            for path in ("/api/teams/search", "/api/teams/search?q=", "/api/teams/search?q=a"):
+                status, _, body = self.get(path)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body), {"teams": []})
+
+    def test_team_search_without_credentials_is_503(self):
+        with mock.patch.multiple(server, USERNAME="", TOKEN=""):
+            status, _, body = self.get("/api/teams/search?q=258")
+        self.assertEqual(status, 503)
+        self.assertIn("credentials", json.loads(body)["error"])
+        self.assertNotIn("dXNlcjprZXk", body)  # base64 of user:key
+
+    def test_team_search_api_error_passes_through(self):
+        with mock.patch.object(server, "ftc_get", side_effect=server.ApiError(429, "slow down")):
+            status, _, body = self.get("/api/teams/search?q=258")
+        self.assertEqual(status, 429)
+        self.assertEqual(json.loads(body), {"error": "slow down"})
+
+    def test_index_uses_team_picker(self):
+        _, _, body = self.get("/")
+        self.assertRegex(body, r'<input id="team-input" type="text"')
+        _, _, js = self.get("/app.js")
+        self.assertIn("attachTeamPicker", js)
 
     def test_index_has_ftc_api_footer(self):
         status, _, body = self.get("/")
