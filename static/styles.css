@@ -65,10 +65,21 @@ main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
 .site-footer a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 
 form { display: flex; gap: 8px; margin: 16px 0 8px; }
-input[type=number] {
+input[type=number], input[type=text] {
   flex: 1; font: inherit; font-size: 18px; padding: 10px 12px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text);
 }
+.team-picker { position: relative; flex: 1; display: flex; min-width: 0; }
+.team-picker input { min-width: 0; }
+.team-picker-list {
+  position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 10;
+  margin: 0; padding: 4px; list-style: none; max-height: 280px; overflow-y: auto;
+  background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--text) 12%, transparent);
+}
+.team-picker-list li { padding: 8px 10px; border-radius: 6px; cursor: pointer; }
+.team-picker-list li:hover { background: var(--bg); }
+.team-picker-list li.active { background: color-mix(in srgb, var(--accent) 15%, transparent); }
 button.primary {
   font: inherit; font-weight: 600; padding: 10px 16px; border: 0; border-radius: 8px;
   background: var(--accent); color: #fff; cursor: pointer;
