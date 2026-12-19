@@ -1,6 +1,8 @@
 name = "ftc-alliance-scout"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
+# Each Preview (and version) gets a workers.dev URL; production stays on the custom domains below.
+preview_urls = true
 
 # Cloudflare creates the DNS records and certificates for these on deploy.
 # The Cache API only works on these hostnames, not on workers.dev.
