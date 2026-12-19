@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -402,13 +403,39 @@ class TeamListTests(Credentials):
 
     def test_reloaded_after_ttl(self):
         fake = paged_teams([[team(1)]], page_total=1)
+        clock = [1000]
         with mock.patch.object(server, "ftc_get", fake), \
-                mock.patch.object(server.time, "time", side_effect=[1000, 1000 + 3599, 1000 + 3600]):
+                mock.patch.object(server.time, "time", side_effect=lambda: clock[0]):
             server.team_list(2026)
+            clock[0] += 3599
             server.team_list(2026)
             self.assertEqual(fake.call_count, 1)
+            clock[0] += 1
             server.team_list(2026)
         self.assertEqual(fake.call_count, 2)
+
+    def test_concurrent_cold_loads_walk_pages_once(self):
+        ok = paged_teams([[team(1)], [team(2)]], page_total=2)
+        started, release = threading.Event(), threading.Event()
+
+        def slow(path, params=None):
+            if params["page"] == 1:
+                started.set()
+                release.wait(5)
+            return ok(path, params)
+        results = []
+        with mock.patch.object(server, "ftc_get", side_effect=slow):
+            first = threading.Thread(target=lambda: results.append(server.search_teams(2026, "team 1")))
+            first.start()
+            self.assertTrue(started.wait(5))
+            second = threading.Thread(target=lambda: results.append(server.team_list(2026)))
+            second.start()
+            time.sleep(0.1)  # let the second search miss the cache and queue on the load lock
+            release.set()
+            first.join(5)
+            second.join(5)
+        self.assertEqual([c.args[1] for c in ok.call_args_list], [{"page": 1}, {"page": 2}])
+        self.assertEqual(len(results), 2)
 
     def test_failed_page_is_not_cached(self):
         ok = paged_teams([[team(1)], [team(2)]], page_total=2)
