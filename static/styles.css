@@ -9,6 +9,9 @@
   --blue: #2f6fde;
   --good: #1f9d55;
   --warn: #c27c0e;
+  --red-text: #b42318;
+  --blue-text: #1f5bc6;
+  --good-text: #137a3f;
   --radius: 12px;
 }
 @media (prefers-color-scheme: dark) {
@@ -19,6 +22,9 @@
     --muted: #98a2b3;
     --border: #2b313a;
     --accent: #5b8ff0;
+    --red-text: #f07a7a;
+    --blue-text: #7ea9f5;
+    --good-text: #4cc483;
   }
 }
 
@@ -101,12 +107,12 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .match.blue { border-left-color: var(--blue); }
 .match-name { font-weight: 600; }
 .match-teams { grid-column: 1; grid-row: 2; min-width: 0; overflow-wrap: anywhere; }
-.alliance-label { font-weight: 700; color: var(--red); }
-.match.blue .alliance-label { color: var(--blue); }
+.alliance-label { font-weight: 700; color: var(--red-text); }
+.match.blue .alliance-label { color: var(--blue-text); }
 .match-score { grid-row: 1 / span 2; grid-column: 2; }
 .match-result { grid-row: 1 / span 2; grid-column: 3; font-weight: 700; min-width: 1.2em; text-align: center; }
-.match-result.win { color: var(--good); }
-.match-result.loss { color: var(--red); }
+.match-result.win { color: var(--good-text); }
+.match-result.loss { color: var(--red-text); }
 .match-result.tie { color: var(--muted); }
 .match-empty { font-size: 13px; margin-top: 8px; }
 .empty { padding: 16px; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius); text-align: center; }
