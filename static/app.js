@@ -270,7 +270,74 @@ function eventList(list, emptyText) {
   return `<div class="events">${list.map(eventCard).join("")}</div>`;
 }
 
+let lastSummary = null;
+// Redraws the chart at the new width so its labels keep their size.
+let chartWidth = window.innerWidth;
+window.addEventListener("resize", () => {
+  if (window.innerWidth === chartWidth || !lastSummary || !$("opr-chart-slot")) return;
+  chartWidth = window.innerWidth;
+  $("opr-chart-slot").innerHTML = oprChart(lastSummary.events, lastSummary.team.number);
+});
+
+// Rounds a raw tick interval up to 1, 2 or 5 times a power of ten.
+function niceStep(raw) {
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const norm = raw / mag;
+  return (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+}
+
+// Inline-SVG line chart of OPR at each past or live event, oldest first.
+function oprChart(events, teamNumber) {
+  const pts = events.filter((e) => e.status !== "upcoming" && typeof e.opr === "number");
+  if (!pts.length) return '<div class="empty">No OPR data yet this season.</div>';
+
+  let lo = Math.min(0, ...pts.map((e) => e.opr));
+  let hi = Math.max(0, ...pts.map((e) => e.opr));
+  if (hi === lo) hi = lo + 1;
+  const step = niceStep((hi - lo) / 4);
+  lo = Math.floor(lo / step) * step;
+  hi = Math.ceil(hi / step) * step;
+  const ticks = [];
+  for (let i = 0; i <= Math.round((hi - lo) / step); i++) ticks.push(Number((lo + i * step).toFixed(6)));
+
+  // One viewBox unit is about one CSS pixel at the card's width (main is at most
+  // 960px with 16px padding), so the 12px labels stay 12px on a phone.
+  const W = Math.max(280, Math.min(960, window.innerWidth) - 50);
+  const inset = 32; // keeps the first and last labels clear of the axis and edge
+  const left = 44, right = 16, top = 12;
+  // Tilt the code labels when they would overlap side by side, and stand them
+  // upright when even tilted ones would.
+  const labelW = Math.max(...pts.map((e) => String(e.code ?? "").length)) * 8 + 8;
+  const gap = pts.length > 1 ? (W - left - right - 2 * inset) / (pts.length - 1) : W;
+  const tilt = labelW > gap ? (gap * Math.sin(Math.PI * 40 / 180) >= 14 ? 40 : 90) : 0;
+  const bottom = tilt ? Math.round(labelW * Math.sin(Math.PI * tilt / 180)) + 16 : 32, H = 188 + bottom;
+  const plotW = W - left - right, plotH = H - top - bottom;
+  const x = (i) => left + (pts.length === 1 ? plotW / 2 : inset + (i * (plotW - 2 * inset)) / (pts.length - 1));
+  const y = (v) => top + ((hi - v) / (hi - lo)) * plotH;
+  const r = (n) => Math.round(n * 10) / 10;
+
+  const grid = ticks.map((t) => `
+      <line class="opr-grid" x1="${left}" x2="${W - right}" y1="${r(y(t))}" y2="${r(y(t))}"></line>
+      <text class="opr-tick" x="${left - 6}" y="${r(y(t))}" text-anchor="end" dominant-baseline="middle">${t}</text>`).join("");
+  const line = pts.length > 1
+    ? `<polyline class="opr-line" points="${pts.map((e, i) => `${r(x(i))},${r(y(e.opr))}`).join(" ")}"></polyline>`
+    : "";
+  const marks = pts.map((e, i) => `
+      <circle class="opr-point" cx="${r(x(i))}" cy="${r(y(e.opr))}" r="5"><title>${esc(e.name)} · ${esc(fmtDates(e.dateStart, e.dateEnd))} · OPR ${fmtNum(e.opr)}</title></circle>
+      ${tilt
+        ? `<text class="opr-label" x="${r(x(i))}" y="${H - bottom + 18}" text-anchor="end" transform="rotate(-${tilt} ${r(x(i))} ${H - bottom + 18})">${esc(e.code)}</text>`
+        : `<text class="opr-label" x="${r(x(i))}" y="${H - 8}" text-anchor="middle">${esc(e.code)}</text>`}`).join("");
+
+  return `
+    <div class="opr-chart">
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="OPR by event for team ${esc(teamNumber)}">
+        ${grid}${line}${marks}
+      </svg>
+    </div>`;
+}
+
 function renderHome(d) {
+  lastSummary = d;
   const t = d.team, s = d.stats;
   const loc = [t.city, t.stateProv, t.country].filter(Boolean).join(", ");
   const past = d.events.filter((e) => e.status !== "upcoming").reverse(); // most recent first
@@ -291,6 +358,9 @@ function renderHome(d) {
       <div class="stat"><div class="label">Latest OPR</div><div class="value">${fmtNum(s.latestOpr)}</div><div class="sub">Avg ${fmtNum(s.avgOpr)}</div></div>
       <div class="stat"><div class="label">Events</div><div class="value">${s.eventsPlayed}</div><div class="sub">${s.eventsUpcoming} upcoming</div></div>
     </div>
+
+    <h2 class="section-title">OPR by event</h2>
+    <div id="opr-chart-slot">${oprChart(d.events, t.number)}</div>
 
     <h2 class="section-title">Upcoming events <span class="count">${future.length}</span></h2>
     ${eventList(future, "No upcoming events registered.")}
