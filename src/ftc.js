@@ -4,6 +4,8 @@ export const API_BASE = "https://ftc-api.firstinspires.org/v2.0";
 // Subrequests allowed per invocation (free-plan limit): every upstream fetch and every Cache API
 // call (match, put, delete) counts, and each createClient client enforces it
 export const MAX_OUTBOUND = 50;
+// Seasons the API accepts in ?season=, newest first; config() adds FTC_SEASON when it is missing
+export const SUPPORTED_SEASONS = [2026, 2025, 2024];
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -15,10 +17,12 @@ export class ApiError extends Error {
 export function config(env) {
   const username = env.FTC_API_USERNAME || "";
   const token = env.FTC_API_TOKEN || "";
+  const season = Number.parseInt(env.FTC_SEASON ?? "2026", 10); // 2026 = BIOBUZZ (2026-2027)
   return {
     username,
     token,
-    season: Number.parseInt(env.FTC_SEASON ?? "2026", 10), // 2026 = BIOBUZZ (2026-2027)
+    season,
+    seasons: [...new Set([season, ...SUPPORTED_SEASONS])].sort((a, b) => b - a),
     cacheTtl: Number.parseInt(env.CACHE_TTL ?? "120", 10),
     cacheTtlFinal: Number.parseInt(env.CACHE_TTL_FINAL ?? "86400", 10), // matches and rankings of ended events
     configured: Boolean(username && token),

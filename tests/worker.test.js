@@ -59,14 +59,20 @@ describe("handler", () => {
     const { status, ctype, body } = await get("/api/config");
     expect(status).toBe(200);
     expect(ctype).toBe("application/json");
-    expect(JSON.parse(body)).toEqual({ season: 2026, configured: true });
+    expect(JSON.parse(body)).toEqual({ season: 2026, seasons: [2026, 2025, 2024], configured: true });
+  });
+
+  it("config adds an FTC_SEASON outside the supported list to seasons", async () => {
+    const { status, body } = await get("/api/config", env({ FTC_SEASON: "2027" }));
+    expect(status).toBe(200);
+    expect(JSON.parse(body)).toEqual({ season: 2027, seasons: [2027, 2026, 2025, 2024], configured: true });
   });
 
   it("config works without credentials and makes no upstream call", async () => {
     const fetch = noUpstream();
     const { status, body } = await get("/api/config", env({ FTC_API_USERNAME: "", FTC_API_TOKEN: undefined }));
     expect(status).toBe(200);
-    expect(JSON.parse(body)).toEqual({ season: 2026, configured: false });
+    expect(JSON.parse(body)).toEqual({ season: 2026, seasons: [2026, 2025, 2024], configured: false });
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -80,6 +86,41 @@ describe("handler", () => {
     expect(status).toBe(200);
     expect(JSON.parse(body).team.number).toBe(1);
     expect(JSON.parse(body).season).toBe(2026);
+  });
+
+  it("team and summary accept each past supported season and fetch it upstream", async () => {
+    for (const season of [2025, 2024]) {
+      const fetch = serveUpstream(fakeApi());
+      let { status, body } = await get(`/api/team/1?season=${season}`);
+      expect(status).toBe(200);
+      expect(fetch.mock.calls[0][0]).toBe(`${API_BASE}/${season}/teams?teamNumber=1`);
+      fetch.mockClear();
+      ({ status, body } = await get(`/api/team/1/summary?season=${season}`));
+      expect(status).toBe(200);
+      expect(JSON.parse(body).season).toBe(season);
+      expect(fetch.mock.calls.length).toBeGreaterThan(0);
+      for (const [url] of fetch.mock.calls) expect(url.startsWith(`${API_BASE}/${season}/`)).toBe(true);
+    }
+  });
+
+  it("a missing season uses FTC_SEASON", async () => {
+    const fetch = serveUpstream(fakeApi());
+    const { status } = await get("/api/team/1", env({ FTC_SEASON: "2025" }));
+    expect(status).toBe(200);
+    expect(fetch.mock.calls[0][0]).toBe(`${API_BASE}/2025/teams?teamNumber=1`);
+  });
+
+  it("unsupported season is 400 before routing, with no upstream call", async () => {
+    const fetch = noUpstream();
+    for (const path of ["/api/team/1?season=2023", "/api/team/1/summary?season=2023",
+      "/api/teams/search?q=258&season=2023", "/api/team/1?season=2019", "/api/team/1/summary?season=2019",
+      "/api/teams/search?q=258&season=2019", "/api/config?season=2027"]) {
+      const { status, ctype, body } = await get(path);
+      expect(status).toBe(400);
+      expect(ctype).toBe("application/json");
+      expect(JSON.parse(body)).toEqual({ error: "Unsupported season: must be one of 2026, 2025, 2024." });
+    }
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("api error status passes through", async () => {
@@ -119,7 +160,7 @@ describe("handler", () => {
     const fetch = noUpstream();
     const kv = teamListKv([team(25819, "Buzz Bots", "Troy High Buzz Bots"), team(2581, "Hive")]);
     const e = env({ FTC_API_USERNAME: "", FTC_API_TOKEN: "", TEAM_LIST: kv });
-    const { status, ctype, body } = await get("/api/teams/search?q=258&season=2019", e);
+    const { status, ctype, body } = await get("/api/teams/search?q=258&season=2025", e);
     expect(status).toBe(200);
     expect(ctype).toBe("application/json");
     expect(JSON.parse(body)).toEqual({ teams: [
