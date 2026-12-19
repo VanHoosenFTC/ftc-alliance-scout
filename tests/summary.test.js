@@ -317,6 +317,20 @@ describe("live event upcoming matches", () => {
     expect([m.predictedRed, m.predictedBlue]).toEqual([50.5, 50.25]);
   });
 
+  it("counts a negative OPR as 0 in the prediction and keeps the team's own OPR signed", async () => {
+    const truth = { ...TRUTH, 1: -5 };
+    const total = (ts) => ts.reduce((s, t) => s + truth[t], 0);
+    const matches = [[[1, 2], [3, 4], 1], [[1, 3], [2, 4], 2], [[1, 4], [2, 3], 3]]
+      .map(([r, b, n]) => match(r, b, total(r), total(b), { matchNumber: n }));
+    const api = fakeApi({ matches, schedule: [scheduled(9, [1, 4], [2, 3])] });
+    const s = await eventSummary(api, 2026, EVENT_LIVE, 1, TODAY);
+    expect(s.opr).toBe(-5);
+    const [m] = s.upcomingMatches;
+    expect(m.predictedRed).toBe(round(0 + truth[4]));
+    expect(m.predictedBlue).toBe(round(truth[2] + truth[3]));
+    expect([m.predictedRed, m.predictedBlue]).toEqual([40.5, 50.25]);
+  });
+
   it("predictions are null when any team lacks an OPR or an alliance is empty", async () => {
     const schedule = [scheduled(9, [1, 2], [3, 99]), scheduled(10, [1, 2], [])];
     const { run } = live({ schedule });

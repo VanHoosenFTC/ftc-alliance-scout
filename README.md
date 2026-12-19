@@ -122,7 +122,9 @@ For maintainers: run `/factory run` in Claude Code to build the labeled issues;
 - On first visit you choose a team, which is saved in `localStorage`. After that the app
   opens on that team's home page.
 - **OPR** is calculated per event by least squares over qualification match final
-  scores, because the FTC API doesn't provide it.
+  scores, because the FTC API doesn't provide it. It can be negative, because it is a
+  least-squares estimate. Displayed OPR numbers keep their sign, but predicted scores
+  (builder and upcoming matches) and strategy notes count a negative OPR as 0.
 - **Record** counts the scored qualification and playoff matches the team played; practice
   matches are left out.
 
