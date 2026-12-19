@@ -31,8 +31,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   single-page-app fallback; only `/api/*` (and `/__scheduled`, so
   `--test-scheduled` can reach the cron handler) runs the Worker first. `[vars]` holds
   `FTC_SEASON`, `CACHE_TTL` and `CACHE_TTL_FINAL`; `[[kv_namespaces]]` binds the
-  `TEAM_LIST` namespace (its id is a placeholder until a human creates the
-  namespace); `[triggers] crons` runs the team-list walk every 10 minutes;
+  `TEAM_LIST` namespace (the id of the production namespace; factory jobs never
+  write to it); `[triggers] crons` runs the team-list walk every 10 minutes;
   `[observability]` enables Workers Logs.
 - `package.json`: dev tools only (`wrangler`, `vitest`, `@vitest/coverage-v8`),
   with `package-lock.json` committed.

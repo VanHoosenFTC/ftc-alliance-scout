@@ -62,7 +62,8 @@ The app deploys as one Cloudflare Worker; `wrangler.toml` holds its config.
 1. Log in: `npx wrangler login`.
 2. Before the first deploy, create the KV namespace for the team list:
    `npx wrangler kv namespace create TEAM_LIST`. Paste the `id` it prints into the
-   `[[kv_namespaces]]` entry in `wrangler.toml`, replacing `REPLACE_WITH_KV_NAMESPACE_ID`.
+   `[[kv_namespaces]]` entry in `wrangler.toml`, replacing the id there, which belongs
+   to this repo's own Cloudflare account. Skip this step if you deploy to that account.
 3. Set the FTC API credentials as Worker secrets:
    `npx wrangler secret put FTC_API_USERNAME` and `npx wrangler secret put FTC_API_TOKEN`.
    The first deploy or secret put creates the Worker named in `wrangler.toml`.
