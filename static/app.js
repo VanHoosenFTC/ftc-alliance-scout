@@ -270,6 +270,15 @@ function eventList(list, emptyText) {
   return `<div class="events">${list.map(eventCard).join("")}</div>`;
 }
 
+let lastSummary = null;
+// Redraws the chart at the new width so its labels keep their size.
+let chartWidth = window.innerWidth;
+window.addEventListener("resize", () => {
+  if (window.innerWidth === chartWidth || !lastSummary || !$("opr-chart-slot")) return;
+  chartWidth = window.innerWidth;
+  $("opr-chart-slot").innerHTML = oprChart(lastSummary.events, lastSummary.team.number);
+});
+
 // Rounds a raw tick interval up to 1, 2 or 5 times a power of ten.
 function niceStep(raw) {
   const mag = 10 ** Math.floor(Math.log10(raw));
@@ -291,10 +300,18 @@ function oprChart(events, teamNumber) {
   const ticks = [];
   for (let i = 0; i <= Math.round((hi - lo) / step); i++) ticks.push(Number((lo + i * step).toFixed(6)));
 
-  const W = Math.max(640, pts.length * 90), H = 240;
-  const left = 44, right = 16, top = 12, bottom = 32;
-  const plotW = W - left - right, plotH = H - top - bottom;
+  // One viewBox unit is about one CSS pixel at the card's width (main is at most
+  // 960px with 16px padding), so the 12px labels stay 12px on a phone.
+  const W = Math.max(280, Math.min(960, window.innerWidth) - 50);
   const inset = 32; // keeps the first and last labels clear of the axis and edge
+  const left = 44, right = 16, top = 12;
+  // Tilt the code labels when they would overlap side by side, and stand them
+  // upright when even tilted ones would.
+  const labelW = Math.max(...pts.map((e) => String(e.code ?? "").length)) * 8 + 8;
+  const gap = pts.length > 1 ? (W - left - right - 2 * inset) / (pts.length - 1) : W;
+  const tilt = labelW > gap ? (gap * Math.sin(Math.PI * 40 / 180) >= 14 ? 40 : 90) : 0;
+  const bottom = tilt ? Math.round(labelW * Math.sin(Math.PI * tilt / 180)) + 16 : 32, H = 188 + bottom;
+  const plotW = W - left - right, plotH = H - top - bottom;
   const x = (i) => left + (pts.length === 1 ? plotW / 2 : inset + (i * (plotW - 2 * inset)) / (pts.length - 1));
   const y = (v) => top + ((hi - v) / (hi - lo)) * plotH;
   const r = (n) => Math.round(n * 10) / 10;
@@ -307,17 +324,20 @@ function oprChart(events, teamNumber) {
     : "";
   const marks = pts.map((e, i) => `
       <circle class="opr-point" cx="${r(x(i))}" cy="${r(y(e.opr))}" r="5"><title>${esc(e.name)} · ${esc(fmtDates(e.dateStart, e.dateEnd))} · OPR ${fmtNum(e.opr)}</title></circle>
-      <text class="opr-label" x="${r(x(i))}" y="${H - 10}" text-anchor="middle">${esc(e.code)}</text>`).join("");
+      ${tilt
+        ? `<text class="opr-label" x="${r(x(i))}" y="${H - bottom + 18}" text-anchor="end" transform="rotate(-${tilt} ${r(x(i))} ${H - bottom + 18})">${esc(e.code)}</text>`
+        : `<text class="opr-label" x="${r(x(i))}" y="${H - 8}" text-anchor="middle">${esc(e.code)}</text>`}`).join("");
 
   return `
     <div class="opr-chart">
-      <svg viewBox="0 0 ${W} ${H}" style="min-width:${Math.round(W * 0.7)}px" role="img" aria-label="OPR by event for team ${esc(teamNumber)}">
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="OPR by event for team ${esc(teamNumber)}">
         ${grid}${line}${marks}
       </svg>
     </div>`;
 }
 
 function renderHome(d) {
+  lastSummary = d;
   const t = d.team, s = d.stats;
   const loc = [t.city, t.stateProv, t.country].filter(Boolean).join(", ");
   const past = d.events.filter((e) => e.status !== "upcoming").reverse(); // most recent first
@@ -340,7 +360,7 @@ function renderHome(d) {
     </div>
 
     <h2 class="section-title">OPR by event</h2>
-    ${oprChart(d.events, t.number)}
+    <div id="opr-chart-slot">${oprChart(d.events, t.number)}</div>
 
     <h2 class="section-title">Upcoming events <span class="count">${future.length}</span></h2>
     ${eventList(future, "No upcoming events registered.")}
