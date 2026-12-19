@@ -106,6 +106,16 @@ function eventCard(ev) {
         <div><div class="k">OPR</div><div class="v">${fmtNum(ev.opr)}${ev.oprRank ? `<div class="muted" style="font-weight:400;font-size:12px">${ordinal(ev.oprRank)} at event</div>` : ""}</div></div>
       </div>`;
   }
+  let details = "";
+  if (ev.status === "completed" || ev.status === "live") {
+    const matches = ev.matches || [];
+    details = `
+      <details class="event-matches">
+        <summary>Matches (${matches.length})</summary>
+        ${matches.length ? `<div class="match-list">${matches.map(matchRow).join("")}</div>`
+          : '<div class="muted match-empty">No scored matches for this team at this event.</div>'}
+      </details>`;
+  }
   return `
     <div class="event">
       <div>
@@ -113,6 +123,23 @@ function eventCard(ev) {
         <div class="event-meta">${esc(fmtDates(ev.dateStart, ev.dateEnd))}${where ? " · " + esc(where) : ""}${ev.type ? " · " + esc(ev.type) : ""}</div>
       </div>
       ${stats}
+      ${details}
+    </div>`;
+}
+
+function matchRow(m) {
+  const teams = (list) => (list && list.length ? list.map(esc).join(", ") : "—");
+  const red = esc(m.redScore), blue = esc(m.blueScore);
+  const result = { W: "win", L: "loss", T: "tie" }[m.result] || "";
+  return `
+    <div class="match ${m.alliance === "blue" ? "blue" : "red"}">
+      <div class="match-name">${esc(m.name)} <span class="muted">${esc(m.level)}</span></div>
+      <div class="match-teams">
+        <span class="alliance-label">${m.alliance === "blue" ? "Blue" : "Red"}</span>
+        with ${teams(m.partners)} <span class="muted">vs</span> ${teams(m.opponents)}
+      </div>
+      <div class="match-score">${m.alliance === "red" ? `<b>${red}</b>` : red}-${m.alliance === "blue" ? `<b>${blue}</b>` : blue}</div>
+      <div class="match-result ${result}">${esc(m.result)}</div>
     </div>`;
 }
 

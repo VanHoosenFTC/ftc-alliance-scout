@@ -90,6 +90,25 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .pill.live { background: var(--red); color: #fff; }
 .pill.upcoming { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
 .pill.remote { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.event-matches { grid-column: 1 / -1; border-top: 1px solid var(--border); padding-top: 8px; }
+.event-matches summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--accent); }
+.match-list { display: grid; gap: 6px; margin-top: 8px; }
+.match {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 12px; align-items: center;
+  padding: 6px 10px; border-left: 4px solid var(--red); border-radius: 6px; background: var(--bg);
+  font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.match.blue { border-left-color: var(--blue); }
+.match-name { font-weight: 600; }
+.match-teams { grid-column: 1; grid-row: 2; min-width: 0; overflow-wrap: anywhere; }
+.alliance-label { font-weight: 700; color: var(--red); }
+.match.blue .alliance-label { color: var(--blue); }
+.match-score { grid-row: 1 / span 2; grid-column: 2; }
+.match-result { grid-row: 1 / span 2; grid-column: 3; font-weight: 700; min-width: 1.2em; text-align: center; }
+.match-result.win { color: var(--good); }
+.match-result.loss { color: var(--red); }
+.match-result.tie { color: var(--muted); }
+.match-empty { font-size: 13px; margin-top: 8px; }
 .empty { padding: 16px; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius); text-align: center; }
 
 .spinner {
