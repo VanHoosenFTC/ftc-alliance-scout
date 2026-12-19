@@ -8,3 +8,7 @@ coverage.json
 htmlcov/
 /factory/jobs/
 /.worktrees/
+node_modules/
+.dev.vars
+.wrangler/
+coverage/

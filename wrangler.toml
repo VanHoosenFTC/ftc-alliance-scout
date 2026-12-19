@@ -1,0 +1,15 @@
+name = "ftc-alliance-scout"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# static/ is served by Workers assets; only /api/* reaches the Worker
+[assets]
+directory = "./static"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+# FTC_API_USERNAME and FTC_API_TOKEN are secrets: `wrangler secret put`, or .dev.vars locally
+[vars]
+FTC_SEASON = "2026" # 2026 = BIOBUZZ (2026-2027)
+CACHE_TTL = "120"
