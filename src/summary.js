@@ -2,7 +2,8 @@
 
 import { ApiError, MAX_OUTBOUND } from "./ftc.js";
 
-const EVENT_COST = 9; // worst-case subrequests for one event's stats
+// Worst-case subrequests for one event's stats: 3 per call (cache match, fetch, put)
+const EVENT_COST = { live: 12, completed: 9 };
 const get = (obj, key) => obj[key] ?? null;
 const round2 = (x) => Number(x.toFixed(2));
 const isQual = (m) => ["QUALIFICATION", "QUAL"].includes((m.tournamentLevel || "").toUpperCase());
@@ -109,6 +110,7 @@ function eventBase(ev, status) {
     oprRank: null,
     matchesPlayed: 0,
     matches: [],
+    upcomingMatches: [],
   };
 }
 
@@ -216,6 +218,41 @@ export async function eventSummary(api, season, ev, team, today) {
     if (autoOprs.has(team)) out.autoOpr = round2(autoOprs.get(team));
     if (teleopOprs.has(team)) out.teleopOpr = round2(teleopOprs.get(team));
   }
+
+  // A live event also lists the team's scheduled qual matches that have no score yet
+  if (status === "live") {
+    let schedule = [];
+    try {
+      schedule = (await api(`${season}/schedule/${code}`, { tournamentLevel: "qual", teamNumber: team }, opts))
+        .schedule || [];
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e;
+    }
+    const done = new Set(scored.filter(isQual).map((m) => m.matchNumber));
+    const upcoming = [];
+    for (const m of schedule) {
+      if (!isQual(m) || done.has(m.matchNumber)) continue;
+      const red = allianceTeams(m, "red"), blue = allianceTeams(m, "blue");
+      let alliance, own, other;
+      if (red.includes(team)) [alliance, own, other] = ["red", red, blue];
+      else if (blue.includes(team)) [alliance, own, other] = ["blue", blue, red];
+      else continue;
+      // Predicted scores are alliance OPR sums, only when every team has an OPR at this event
+      const known = red.length && blue.length && [...red, ...blue].every((n) => oprs.has(n));
+      const sum = (ts) => round2(ts.reduce((s, n) => s + oprs.get(n), 0));
+      upcoming.push({
+        name: m.description || `Match ${m.matchNumber ?? "None"}`,
+        level: "Qual",
+        matchNumber: m.matchNumber,
+        alliance,
+        partners: own.filter((n) => n !== team),
+        opponents: other,
+        predictedRed: known ? sum(red) : null,
+        predictedBlue: known ? sum(blue) : null,
+      });
+    }
+    out.upcomingMatches = upcoming.sort((x, y) => x.matchNumber - y.matchNumber);
+  }
   return out;
 }
 
@@ -233,24 +270,27 @@ export async function teamSummary(api, season, team, today = todayUtc()) {
     return a < b ? -1 : a > b ? 1 : 0;
   });
 
-  // An event with stats costs at most 9 subrequests (3 calls: matches, rankings, scores; each a cache
-  // match, fetch and put). Past events run in date-order batches sized to the client's remaining budget;
-  // events that never fit keep their details but no stats. Upcoming events make no calls.
+  // An event with stats costs at most 9 subrequests when completed (3 calls: matches, rankings, scores;
+  // each a cache match, fetch and put) and 12 when live (plus the schedule call). Live events are planned
+  // first, then completed ones, each group by date; batches take events in that order while their cost
+  // fits the client's remaining budget, and planning stops at the first that doesn't. Events that never
+  // fit keep their details but no stats. Upcoming events make no calls.
   // Without api.remaining, a local worst-case count stands in (6 for the team and events calls).
   let local = MAX_OUTBOUND - 6;
   const remaining = typeof api.remaining === "function" ? () => api.remaining() : () => local;
-  const past = [];
-  const summaries = sorted.map((ev, i) => {
-    const status = eventStatus(ev, today);
-    if (status !== "upcoming") past.push(i);
-    return eventBase(ev, status);
-  });
-  for (let next = 0; next < past.length;) {
-    const fit = Math.floor(remaining() / EVENT_COST);
-    if (fit < 1) break;
-    const batch = past.slice(next, next + fit);
-    next += batch.length;
-    local -= EVENT_COST * batch.length;
+  const summaries = sorted.map((ev) => eventBase(ev, eventStatus(ev, today)));
+  const indices = summaries.map((_, i) => i);
+  const plan = [...indices.filter((i) => summaries[i].status === "live"),
+    ...indices.filter((i) => summaries[i].status === "completed")];
+  for (let next = 0; next < plan.length;) {
+    const batch = [];
+    let left = remaining();
+    while (next < plan.length && EVENT_COST[summaries[plan[next]].status] <= left) {
+      left -= EVENT_COST[summaries[plan[next]].status];
+      batch.push(plan[next++]);
+    }
+    if (!batch.length) break;
+    for (const i of batch) local -= EVENT_COST[summaries[i].status];
     await Promise.all(batch.map(async (i) => {
       summaries[i] = await eventSummary(api, season, sorted[i], team, today);
     }));

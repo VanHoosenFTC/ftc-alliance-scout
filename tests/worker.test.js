@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.js";
 import { API_BASE, ApiError } from "../src/ftc.js";
 import { TEAM_LIST_REFRESH, trimTeam } from "../src/teams.js";
-import { EVENT_PAST, FakeKV, MATCHES, fakeApi, pagedTeams, serveUpstream, team } from "./fixtures.js";
+import {
+  EVENT_PAST, FakeKV, MATCHES, fakeApi, pagedTeams, scheduled, serveUpstream, team,
+} from "./fixtures.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
 
@@ -262,6 +264,34 @@ describe("handler", () => {
       expect(fetches + matches + puts).toBeLessThanOrEqual(50);
       expect([fetches, matches, puts]).toEqual([0, 44, 0]);
       expectStatsOnFirst(s, 14);
+    });
+
+    it("cold cache, live and completed events: live events get stats first, events stay in date order", async () => {
+      const today = new Date().toISOString().slice(0, 10);
+      const live = ["LIVE1", "LIVE2"].map((code) => ({ ...EVENT_PAST, code, dateStart: `${today}T00:00:00`,
+        dateEnd: `${today}T00:00:00` }));
+      const mixed = [live[1], ...events.slice(20), live[0]]; // 10 completed events, EV00-EV09
+      const fetch = serveUpstream(fakeApi({ events: mixed, matches: MATCHES,
+        schedule: [scheduled(20, [1, 2], [3, 4]), scheduled(2, [1, 3], [2, 4])] }));
+      const { status, s, fetches, matches, puts } = await summary(fetch);
+      expect(status).toBe(200);
+      expect(fetches + matches + puts).toBeLessThanOrEqual(50);
+      expect([fetches, matches, puts]).toEqual([16, 16, 16]); // 6 + 2 live × 12 + 2 completed × 9
+      expect(s.events.map((e) => e.code)).toEqual([...byDate.slice(0, 10), "LIVE2", "LIVE1"]);
+      const [l2, l1] = s.events.slice(10);
+      for (const e of [l1, l2]) {
+        expect(e).toMatchObject({ status: "live", record: { wins: 3, losses: 1, ties: 1 } });
+        expect(e.upcomingMatches.map((m) => m.matchNumber)).toEqual([20]);
+        expect(e.upcomingMatches[0].predictedRed).not.toBeNull();
+      }
+      expect(s.events.filter((e) => e.status === "completed" && e.record).map((e) => e.code))
+        .toEqual(["EV00", "EV01"]);
+      // live events are planned first: their calls start before any completed event's
+      const fetched = fetch.mock.calls.map(([url]) => url.slice(API_BASE.length + 1));
+      expect(fetched.filter((p) => p.includes("/matches/"))).toEqual(["2026/matches/LIVE2", "2026/matches/LIVE1",
+        "2026/matches/EV00", "2026/matches/EV01"]);
+      expect(fetched.filter((p) => p.includes("/schedule/"))).toEqual([
+        "2026/schedule/LIVE2?tournamentLevel=qual&teamNumber=1", "2026/schedule/LIVE1?tournamentLevel=qual&teamNumber=1"]);
     });
   });
 });
