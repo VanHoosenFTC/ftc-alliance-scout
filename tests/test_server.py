@@ -19,11 +19,14 @@ import server  # noqa: E402
 TODAY = date(2026, 12, 18)
 
 
-def match(red, blue, red_score, blue_score, level="QUALIFICATION", posted=True):
+def match(red, blue, red_score, blue_score, level="QUALIFICATION", posted=True, description=None,
+          match_number=None):
     teams = [{"teamNumber": t, "station": f"Red{i + 1}"} for i, t in enumerate(red)]
     teams += [{"teamNumber": t, "station": f"Blue{i + 1}"} for i, t in enumerate(blue)]
     return {
         "tournamentLevel": level,
+        "description": description,
+        "matchNumber": match_number,
         "scoreRedFinal": red_score,
         "scoreBlueFinal": blue_score,
         "postResultTime": "2026-11-01T10:00:00" if posted else None,
@@ -204,25 +207,25 @@ EVENT_FUTURE = {"code": "USMIQ9", "name": "Future Qualifier", "remote": False,
                 "dateStart": "2027-01-10T00:00:00", "dateEnd": "2027-01-10T00:00:00"}
 
 MATCHES = [
-    match([1, 2], [3, 4], 100, 50),                        # team 1 wins
-    match([3, 1], [2, 4], 40, 90),                         # team 1 loses
+    match([1, 2], [3, 4], 100, 50, description="Qualification 1"),  # team 1 wins
+    match([3, 1], [2, 4], 40, 90, match_number=2),         # team 1 loses
     match([1, 4], [2, 3], 70, 70),                         # tie
     match([2, 3], [1, 4], 60, 80),                         # team 1 wins on blue
     match([2, 4], [3, 5], 55, 45),                         # team 1 not playing
-    match([1, 2], [3, 4], 120, 30, level="PLAYOFF"),       # counts for record, not OPR
+    match([1, 2], [3, 4], 120, 30, level="PLAYOFF", match_number=1),  # counts for record, not OPR
     match([1, 2], [3, 4], None, None, posted=False),       # unplayed: ignored
     match([], [], 0, 0),                                   # empty alliances: no equations
 ]
 
 
-def fake_api(rankings=None, rankings_error=None, teams=None, events=None):
+def fake_api(rankings=None, rankings_error=None, teams=None, events=None, matches=None):
     def fake(path, params=None):
         if path.endswith("/teams"):
             return {"teams": teams if teams is not None else [{"teamNumber": 1, "nameShort": "Bots"}]}
         if path.endswith("/events"):
             return {"events": events if events is not None else [EVENT_FUTURE, EVENT_PAST]}
         if "/matches/" in path:
-            return {"matches": MATCHES}
+            return {"matches": matches if matches is not None else MATCHES}
         if "/rankings/" in path:
             if rankings_error:
                 raise rankings_error
@@ -240,6 +243,7 @@ class EventSummaryTests(unittest.TestCase):
         self.assertEqual(s["status"], "upcoming")
         self.assertIsNone(s["record"])
         self.assertIsNone(s["opr"])
+        self.assertEqual(s["matches"], [])
 
     def test_completed_event_record_rank_and_opr(self):
         with mock.patch.object(server, "ftc_get", side_effect=fake_api()):
@@ -275,6 +279,44 @@ class EventSummaryTests(unittest.TestCase):
             s = server.event_summary(2026, EVENT_PAST, 1, TODAY)
         self.assertIsNone(s["rank"])
         self.assertIsNotNone(s["opr"])
+
+    def test_completed_event_lists_team_matches(self):
+        fake = mock.Mock(side_effect=fake_api())
+        with mock.patch.object(server, "ftc_get", fake):
+            s = server.event_summary(2026, EVENT_PAST, 1, TODAY)
+        self.assertEqual(sum("/matches/" in c.args[0] for c in fake.call_args_list), 1)
+        ms = s["matches"]
+        self.assertEqual(len(ms), 5)  # unscored and team-less matches left out
+        self.assertEqual(ms[0], {"name": "Qualification 1", "level": "Qual", "alliance": "red",
+                                 "partners": [2], "opponents": [3, 4], "redScore": 100,
+                                 "blueScore": 50, "result": "W"})
+        self.assertEqual(ms[1]["result"], "L")
+        self.assertEqual(ms[1]["partners"], [3])
+        self.assertEqual(ms[1]["name"], "Match 2")
+        self.assertEqual((ms[2]["result"], ms[2]["redScore"], ms[2]["blueScore"]), ("T", 70, 70))
+        self.assertEqual(ms[3]["alliance"], "blue")
+        self.assertEqual(ms[3]["partners"], [4])
+        self.assertEqual(ms[3]["opponents"], [2, 3])
+        self.assertEqual(ms[3]["result"], "W")
+        self.assertEqual(ms[4]["level"], "Playoff")
+        self.assertEqual(ms[4]["name"], "Match 1")
+        counts = {"wins": 0, "losses": 0, "ties": 0}
+        for m in ms:
+            counts[{"W": "wins", "L": "losses", "T": "ties"}[m["result"]]] += 1
+        self.assertEqual(counts, s["record"])
+
+    def test_matches_list_quals_before_playoffs_in_api_order(self):
+        matches = [
+            match([1, 2], [3, 4], 90, 10, level="PLAYOFF", match_number=1),
+            match([1, 2], [3, 4], 10, 90, level="QUAL", match_number=7),
+            match([1, 2], [3, 4], 50, 60, level="PLAYOFF", match_number=2),
+            match([1, 2], [3, 4], 30, 20, match_number=8),
+        ]
+        with mock.patch.object(server, "ftc_get", side_effect=fake_api(matches=matches)):
+            s = server.event_summary(2026, EVENT_PAST, 1, TODAY)
+        self.assertEqual([(m["level"], m["name"]) for m in s["matches"]],
+                         [("Qual", "Match 7"), ("Qual", "Match 8"),
+                          ("Playoff", "Match 1"), ("Playoff", "Match 2")])
 
 
 class TeamTests(unittest.TestCase):

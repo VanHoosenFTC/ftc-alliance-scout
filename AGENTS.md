@@ -9,7 +9,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
 - `server.py`: the backend, Python standard library only. It serves `static/`,
   proxies and caches the FTC Events API (Basic auth stays server-side), and
   builds team summaries: record, OPR (least squares over qualification match
-  scores) and past or upcoming events.
+  scores) and past or upcoming events, with each past event's match results for
+  the team.
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.
   `app.js` holds the views; `styles.css` holds the design tokens in `:root`.
 - `tests/test_server.py`: `unittest` tests for `server.py`, with the FTC API mocked.
