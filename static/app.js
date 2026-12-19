@@ -540,10 +540,18 @@ function renderPrediction() {
   const verdict = red === blue
     ? "Predicted tie"
     : `<span class="${Number(red) > Number(blue) ? "red" : "blue"}">${Number(red) > Number(blue) ? "Red" : "Blue"}</span> wins by ${margin}`;
+  // Bar split: negative scores count as 0; a tie or a zero total is 50/50.
+  const r = Math.max(0, Number(red)), b = Math.max(0, Number(blue));
+  const redPct = r + b <= 0 || red === blue ? 50 : pct(r, r + b);
+  const bluePct = 100 - redPct;
+  const barLabel = `Red ${red} (${redPct}%), Blue ${blue} (${bluePct}%)`;
   out.innerHTML = `
     <div class="prediction-scores">
       <div class="score red"><div class="k">Red predicted</div><div class="v">${red}</div></div>
       <div class="score blue"><div class="k">Blue predicted</div><div class="v">${blue}</div></div>
+    </div>
+    <div class="prediction-bar" role="img" aria-label="${barLabel}" title="${barLabel}">
+      <div class="seg red" style="width: ${redPct}%"></div><div class="seg blue" style="width: ${bluePct}%"></div>
     </div>
     <div class="prediction-verdict">${verdict}</div>`;
 }
