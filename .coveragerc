@@ -1,0 +1,13 @@
+# Protected in factory/config.json: factory jobs can't change what is measured.
+[run]
+branch = True
+source = .
+omit =
+    tests/*
+    .venv/*
+    .worktrees/*
+
+[report]
+show_missing = True
+exclude_also =
+    if __name__ == .__main__.:

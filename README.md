@@ -12,6 +12,20 @@ It defaults to the **BIOBUZZ** season (2026–2027).
 
 You only need Python 3.9 or newer. There are no other dependencies.
 
+## Tests
+
+```bash
+bash factory/checks.sh
+```
+
+This creates `.venv`, installs the dev dependencies (`coverage`) and runs the
+`unittest` suite. It fails if line or branch coverage drops below 90%.
+
+## Software factory
+
+GitHub issues labeled `factory` can be built automatically. Run `/factory run`
+in Claude Code; `AGENTS.md` has the details.
+
 ## How it works
 
 - `server.py` serves `static/` and calls the FTC API server-side, so your key never
