@@ -153,6 +153,8 @@ function attachTeamPicker(input, { onSelect }) {
   });
 
   input.addEventListener("blur", close);
+  // so the list doesn't cover messages the form shows on submit
+  input.form?.addEventListener("submit", close);
 }
 
 // ------------------------------------------------------------------ team selection
