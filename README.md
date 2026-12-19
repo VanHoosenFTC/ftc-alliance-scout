@@ -123,7 +123,8 @@ For maintainers: run `/factory run` in Claude Code to build the labeled issues;
   opens on that team's home page.
 - **OPR** is calculated per event by least squares over qualification match final
   scores, because the FTC API doesn't provide it.
-- **Record** counts every scored match the team played, qualification and playoff.
+- **Record** counts the scored qualification and playoff matches the team played; practice
+  matches are left out.
 
 ## API
 

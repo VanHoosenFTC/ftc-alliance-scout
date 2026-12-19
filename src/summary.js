@@ -7,6 +7,7 @@ const EVENT_COST = { live: 12, completed: 9 };
 const get = (obj, key) => obj[key] ?? null;
 const round2 = (x) => Number(x.toFixed(2));
 const isQual = (m) => ["QUALIFICATION", "QUAL"].includes((m.tournamentLevel || "").toUpperCase());
+const isPractice = (m) => (m.tournamentLevel || "").toUpperCase() === "PRACTICE";
 
 /** Solve a·x = b with Gaussian elimination (partial pivoting). a is n×n. */
 export function solveLinear(a, b) {
@@ -122,7 +123,7 @@ export async function eventSummary(api, season, ev, team, today) {
   const opts = { final: status === "completed" }; // ended events no longer change: long cache TTL
 
   const matches = (await api(`${season}/matches/${code}`, undefined, opts)).matches || [];
-  const scored = matches.filter(isScored);
+  const scored = matches.filter((m) => isScored(m) && !isPractice(m)); // practice matches never count
 
   // Record across all (qual + playoff) matches the team played in
   // and the per-match results the team page lists under each event

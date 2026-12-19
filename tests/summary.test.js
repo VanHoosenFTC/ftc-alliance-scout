@@ -220,6 +220,42 @@ describe("eventSummary", () => {
     const s = await eventSummary(fakeApi({ matches }), 2026, EVENT_PAST, 1, TODAY);
     expect(s.matches.map((m) => m.level)).toEqual(["Qual", "Playoff"]);
   });
+
+  it("practice matches are left out of the record and match list, case-insensitive", async () => {
+    const real = [
+      match([1, 2], [3, 4], 90, 10, { matchNumber: 1 }), // W
+      match([1, 3], [2, 4], 20, 80, { matchNumber: 2 }), // L
+      match([2, 3], [1, 4], 40, 60, { matchNumber: 3 }),
+      match([1, 2], [3, 4], 50, 50, { level: "PLAYOFF", matchNumber: 1 }), // T
+    ];
+    const practice = [
+      match([1, 2], [3, 4], 200, 0, { level: "PRACTICE", matchNumber: 1 }),
+      match([1, 3], [2, 4], 0, 200, { level: "practice", matchNumber: 2 }),
+    ];
+    const s = await eventSummary(fakeApi({ matches: [...practice, ...real] }), 2026, EVENT_PAST, 1, TODAY);
+    expect(s.matchesPlayed).toBe(4);
+    expect(s.record).toEqual({ wins: 2, losses: 1, ties: 1 });
+    expect(s.matches.map((m) => [m.level, m.name])).toEqual([
+      ["Qual", "Match 1"], ["Qual", "Match 2"], ["Qual", "Match 3"], ["Playoff", "Match 1"],
+    ]);
+    const without = await eventSummary(fakeApi({ matches: real }), 2026, EVENT_PAST, 1, TODAY);
+    expect(s.opr).not.toBeNull();
+    expect([s.opr, s.oprRank]).toEqual([without.opr, without.oprRank]);
+  });
+
+  it("an event with 2 practice, 2 qual and 1 playoff match counts 3", async () => {
+    const matches = [
+      match([1, 2], [3, 4], 200, 0, { level: "PRACTICE", matchNumber: 1 }),
+      match([1, 2], [3, 4], 0, 200, { level: "Practice", matchNumber: 2 }),
+      match([1, 2], [3, 4], 90, 10, { matchNumber: 1 }),
+      match([1, 3], [2, 4], 20, 80, { matchNumber: 2 }),
+      match([1, 2], [3, 4], 70, 30, { level: "PLAYOFF", matchNumber: 1 }),
+    ];
+    const s = await eventSummary(fakeApi({ matches }), 2026, EVENT_PAST, 1, TODAY);
+    expect(s.matchesPlayed).toBe(3);
+    expect(s.record).toEqual({ wins: 2, losses: 1, ties: 0 });
+    expect(s.matches.map((m) => m.level)).toEqual(["Qual", "Qual", "Playoff"]);
+  });
 });
 
 describe("live event upcoming matches", () => {
