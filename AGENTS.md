@@ -13,6 +13,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   the team.
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.
   `app.js` holds the views; `styles.css` holds the design tokens in `:root`.
+  `index.html` has a static footer that credits the FTC Events API; it must stay
+  outside `<main id="app">` so it shows on every view.
 - `tests/test_server.py`: `unittest` tests for `server.py`, with the FTC API mocked.
   Tests never call the real API.
 
