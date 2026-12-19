@@ -248,6 +248,7 @@ function eventCard(ev) {
     details = `
       <details class="event-matches" open>
         <summary>Matches (${matches.length + upcoming.length})</summary>
+        ${matches.length + upcoming.length ? MATCH_HELP : ""}
         <div class="match-group-title">Completed (${matches.length})</div>
         ${matches.length ? `<div class="match-list">${matches.map((m, i) => matchRow(m, ev.code, i)).join("")}</div>`
           : '<div class="muted match-empty">No scored matches for this team at this event.</div>'}
@@ -260,6 +261,7 @@ function eventCard(ev) {
     details = `
       <details class="event-matches">
         <summary>Matches (${matches.length})</summary>
+        ${matches.length ? MATCH_HELP : ""}
         ${matches.length ? `<div class="match-list">${matches.map((m, i) => matchRow(m, ev.code, i)).join("")}</div>`
           : '<div class="muted match-empty">No scored matches for this team at this event.</div>'}
       </details>`;
@@ -275,6 +277,9 @@ function eventCard(ev) {
     </div>`;
 }
 
+// Shown under a "Matches" summary when the block has at least one row to tap.
+const MATCH_HELP = '<div class="match-help muted">Tap a match to open it in the alliance builder.</div>';
+
 function matchRow(m, code, index) {
   const teams = (list) => (list && list.length ? list.map(esc).join(", ") : "—");
   const red = esc(m.redScore), blue = esc(m.blueScore);
@@ -288,6 +293,8 @@ function matchRow(m, code, index) {
       </span>
       <span class="match-score">${m.alliance === "red" ? `<b>${red}</b>` : red}-${m.alliance === "blue" ? `<b>${blue}</b>` : blue}</span>
       <span class="match-result ${result}">${esc(m.result)}</span>
+      <span class="match-open" aria-hidden="true"><span class="match-open-label">Alliance builder</span> <span class="match-chevron">›</span></span>
+      <span class="visually-hidden">Open in alliance builder</span>
     </button>`;
 }
 
@@ -308,6 +315,8 @@ function upcomingRow(m, code, index) {
       </span>
       <span class="match-score">${score}</span>
       <span class="match-result"></span>
+      <span class="match-open" aria-hidden="true"><span class="match-open-label">Alliance builder</span> <span class="match-chevron">›</span></span>
+      <span class="visually-hidden">Open in alliance builder</span>
     </button>`;
 }
 

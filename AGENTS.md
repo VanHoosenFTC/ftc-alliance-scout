@@ -66,7 +66,10 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   when an event is live), "Upcoming events" and "Past events" (completed only,
   newest first). A live event card's matches are open, in two groups:
   "Completed" (scored match rows) and "Upcoming" (`upcomingMatches` rows with the
-  predicted score, or "—"). A top nav in the header has "My team" (the saved
+  predicted score, or "—"). Each match row shows a visible "Alliance builder ›"
+  cue at its right edge (only the chevron at 480px and below) and a visually
+  hidden "Open in alliance builder" for screen readers, and each "Matches"
+  section with at least one row starts with a one-line tap hint. A top nav in the header has "My team" (the saved
   team's page, or the picker) and "Alliance builder";
   `show(view)` hides it on the loading and error views and marks the active item
   with `aria-current="page"`. The alliance builder view (`view-alliance`) opens
