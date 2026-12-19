@@ -32,17 +32,21 @@
       <button id="alliance-back" class="link-btn back-btn">← Back to team page</button>
       <h1 id="alliance-title"></h1>
       <p id="alliance-dates" class="muted"></p>
-      <p class="muted">Pick two teams per alliance. Each score is the sum of its teams' OPRs: at this event if they played it, otherwise their latest this season.</p>
+      <p class="muted">Pick two teams per alliance. Each score is the sum of its teams' OPRs: at this event if they played it, otherwise their latest this season. The panels also show auto and teleop OPR from the same source, and the strategy notes come from simple comparisons of those numbers.</p>
       <div class="alliances">
         <div class="alliance red">
           <h2 class="alliance-title">Red alliance</h2>
           <div class="slot" data-slot="0"><label for="slot-0">Red team 1</label><input id="slot-0" type="text" placeholder="Team number or name"><div class="slot-info"></div></div>
           <div class="slot" data-slot="1"><label for="slot-1">Red team 2</label><input id="slot-1" type="text" placeholder="Team number or name"><div class="slot-info"></div></div>
+          <div class="alliance-totals" data-totals="red"></div>
+          <div class="alliance-notes"><h3>Strategy notes</h3><div data-notes="red"></div></div>
         </div>
         <div class="alliance blue">
           <h2 class="alliance-title">Blue alliance</h2>
           <div class="slot" data-slot="2"><label for="slot-2">Blue team 1</label><input id="slot-2" type="text" placeholder="Team number or name"><div class="slot-info"></div></div>
           <div class="slot" data-slot="3"><label for="slot-3">Blue team 2</label><input id="slot-3" type="text" placeholder="Team number or name"><div class="slot-info"></div></div>
+          <div class="alliance-totals" data-totals="blue"></div>
+          <div class="alliance-notes"><h3>Strategy notes</h3><div data-notes="blue"></div></div>
         </div>
       </div>
       <div id="alliance-prediction" class="prediction" aria-live="polite"></div>

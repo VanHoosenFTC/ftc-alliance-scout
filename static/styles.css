@@ -170,6 +170,15 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .slot label { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
 .slot input[type=text] { font-size: 16px; padding: 8px 10px; }
 .slot-info { font-size: 14px; min-height: 1.5em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.alliance-totals:empty { display: none; }
+.totals-row { display: flex; gap: 16px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.total .k { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+.total .v { font-size: 20px; font-weight: 700; }
+.totals-note { font-size: 13px; margin-top: 4px; }
+.alliance-notes { border-top: 1px solid var(--border); padding-top: 10px; }
+.alliance-notes h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin: 0 0 6px; }
+.alliance-notes p { margin: 0; font-size: 14px; }
+.notes { margin: 0; padding-left: 18px; font-size: 14px; display: grid; gap: 4px; overflow-wrap: anywhere; }
 .prediction {
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px;
 }
