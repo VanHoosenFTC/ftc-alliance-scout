@@ -35,8 +35,13 @@ async function handle(url, env, ctx, calls, route, team) {
     return json(400, { error: "Invalid season: must be a number." });
   }
   const season = param === null ? cfg.season : Number(param);
+  if (!cfg.seasons.includes(season)) {
+    return json(400, { error: `Unsupported season: must be one of ${cfg.seasons.join(", ")}.` });
+  }
 
-  if (route === "/api/config") return json(200, { season: cfg.season, configured: cfg.configured });
+  if (route === "/api/config") {
+    return json(200, { season: cfg.season, seasons: cfg.seasons, configured: cfg.configured });
+  }
   if (route === "/api/teams/search") {
     return json(200, { teams: await searchTeams(env.TEAM_LIST, cfg.season, url.searchParams.get("q") ?? "") });
   }

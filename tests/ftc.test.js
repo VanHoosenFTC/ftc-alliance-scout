@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { API_BASE, ApiError, MAX_OUTBOUND, buildUrl, config, createClient } from "../src/ftc.js";
+import { API_BASE, ApiError, MAX_OUTBOUND, SUPPORTED_SEASONS, buildUrl, config, createClient } from "../src/ftc.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
 
@@ -17,11 +17,17 @@ async function apiError(promise) {
 
 describe("config", () => {
   it("defaults season and cache TTL and parses them as integers", () => {
-    expect(config({})).toEqual({ username: "", token: "", season: 2026, cacheTtl: 120, cacheTtlFinal: 86400,
-      configured: false });
+    expect(config({})).toEqual({ username: "", token: "", season: 2026, seasons: [2026, 2025, 2024], cacheTtl: 120,
+      cacheTtlFinal: 86400, configured: false });
     expect(config({ ...ENV, FTC_SEASON: "2025", CACHE_TTL: "0", CACHE_TTL_FINAL: "600" }))
-      .toMatchObject({ season: 2025, cacheTtl: 0, cacheTtlFinal: 600, configured: true });
+      .toMatchObject({ season: 2025, seasons: [2026, 2025, 2024], cacheTtl: 0, cacheTtlFinal: 600, configured: true });
     expect(config({ FTC_API_USERNAME: "user", FTC_API_TOKEN: "" }).configured).toBe(false);
+  });
+
+  it("adds the configured season to the supported seasons, newest first", () => {
+    expect(SUPPORTED_SEASONS).toEqual([2026, 2025, 2024]);
+    expect(config({ FTC_SEASON: "2027" }).seasons).toEqual([2027, 2026, 2025, 2024]);
+    expect(config({ FTC_SEASON: "2020" }).seasons).toEqual([2026, 2025, 2024, 2020]);
   });
 });
 
