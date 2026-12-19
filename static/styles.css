@@ -146,3 +146,7 @@ button.primary:disabled { opacity: .6; cursor: default; }
   .event { grid-template-columns: 1fr; }
   .event-stats { text-align: left; }
 }
+@media (max-width: 480px) {
+  #team-form { flex-wrap: wrap; }
+  #team-form .team-picker, #team-form button { flex: 1 1 100%; }
+}
