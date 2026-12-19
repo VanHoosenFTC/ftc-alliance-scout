@@ -187,6 +187,7 @@ def event_summary(season, ev, team, today):
         "opr": None,
         "oprRank": None,
         "matchesPlayed": 0,
+        "matches": [],
     }
     if status == "upcoming":
         return out
@@ -195,23 +196,42 @@ def event_summary(season, ev, team, today):
     scored = [m for m in matches if is_scored(m)]
 
     # Record across all (qual + playoff) matches the team played in
+    # and the per-match results the team page lists under each event
     w = l = t = 0
+    played = []
     for m in scored:
         red, blue = alliance_teams(m, "red"), alliance_teams(m, "blue")
         if team in red:
+            alliance, own, other = "red", red, blue
             mine, theirs = m["scoreRedFinal"], m["scoreBlueFinal"]
         elif team in blue:
+            alliance, own, other = "blue", blue, red
             mine, theirs = m["scoreBlueFinal"], m["scoreRedFinal"]
         else:
             continue
         if mine > theirs:
             w += 1
+            result = "W"
         elif mine < theirs:
             l += 1
+            result = "L"
         else:
             t += 1
+            result = "T"
+        qual = (m.get("tournamentLevel") or "").upper() in ("QUALIFICATION", "QUAL")
+        played.append({
+            "name": m.get("description") or f"Match {m.get('matchNumber')}",
+            "level": "Qual" if qual else "Playoff",
+            "alliance": alliance,
+            "partners": [n for n in own if n != team],
+            "opponents": other,
+            "redScore": m["scoreRedFinal"],
+            "blueScore": m["scoreBlueFinal"],
+            "result": result,
+        })
     out["matchesPlayed"] = w + l + t
     out["record"] = {"wins": w, "losses": l, "ties": t}
+    out["matches"] = sorted(played, key=lambda e: e["level"] != "Qual")
 
     # OPR from qualification matches (standard practice)
     alliances = []
