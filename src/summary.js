@@ -1,4 +1,4 @@
-// Analytics and team summaries. `api` is an ftcGet(path, params) function from createClient.
+// Analytics and team summaries. `api` is an ftcGet(path, params, opts) function from createClient.
 
 import { ApiError, MAX_OUTBOUND } from "./ftc.js";
 
@@ -114,8 +114,9 @@ export async function eventSummary(api, season, ev, team, today) {
   const status = eventStatus(ev, today);
   const out = eventBase(ev, status);
   if (status === "upcoming") return out;
+  const opts = { final: status === "completed" }; // ended events no longer change: long cache TTL
 
-  const matches = (await api(`${season}/matches/${code}`)).matches || [];
+  const matches = (await api(`${season}/matches/${code}`, undefined, opts)).matches || [];
   const scored = matches.filter(isScored);
 
   // Record across all (qual + playoff) matches the team played in
@@ -176,7 +177,7 @@ export async function eventSummary(api, season, ev, team, today) {
   }
 
   try {
-    const rk = (await api(`${season}/rankings/${code}`)).rankings || [];
+    const rk = (await api(`${season}/rankings/${code}`, undefined, opts)).rankings || [];
     out.teamCount = rk.length || out.teamCount;
     const row = rk.find((r) => r.teamNumber === team);
     if (row) {

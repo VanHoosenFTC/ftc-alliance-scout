@@ -18,6 +18,7 @@ export function config(env) {
     token,
     season: Number.parseInt(env.FTC_SEASON ?? "2026", 10), // 2026 = BIOBUZZ (2026-2027)
     cacheTtl: Number.parseInt(env.CACHE_TTL ?? "120", 10),
+    cacheTtlFinal: Number.parseInt(env.CACHE_TTL_FINAL ?? "86400", 10), // matches and rankings of ended events
     configured: Boolean(username && token),
   };
 }
@@ -29,21 +30,39 @@ export function buildUrl(path, params = {}) {
   return `${API_BASE}/${path.replace(/^\/+/, "")}` + (query ? `?${query}` : "");
 }
 
-/** Returns ftcGet(path, params) for one request: GET {API_BASE}/{path} with Basic auth and caching. */
-export function createClient(env, ctx) {
-  const { username, token, cacheTtl, configured } = config(env);
-  return async function ftcGet(path, params) {
+/**
+ * Returns ftcGet(path, params, opts) for one request: GET {API_BASE}/{path} with Basic auth and
+ * caching. opts.final caches for CACHE_TTL_FINAL instead of CACHE_TTL. Each call made is pushed
+ * onto `calls` (per request, when given) as { path, cache, status, ms }.
+ */
+export function createClient(env, ctx, calls) {
+  const { username, token, cacheTtl, cacheTtlFinal, configured } = config(env);
+  return async function ftcGet(path, params, opts = {}) {
     if (!configured) {
       throw new ApiError(503, "FTC API credentials are not configured. Set FTC_API_USERNAME and "
         + "FTC_API_TOKEN as Worker secrets, or in .dev.vars for local dev.");
     }
     const url = buildUrl(path, params);
+    const entry = { path: url.slice(API_BASE.length + 1), cache: "miss", status: null, ms: 0 };
+    calls?.push(entry);
+    const started = Date.now();
+    try {
+      return await fetchCached(url, opts.final ? cacheTtlFinal : cacheTtl, entry);
+    } finally {
+      entry.ms = Date.now() - started;
+    }
+  };
+
+  async function fetchCached(url, ttl, entry) {
     const key = new Request(url); // no auth header: credentials never reach the cache
     const cache = caches.default;
 
     const now = Date.now();
     const hit = await cache.match(key);
-    if (hit && now - Number(hit.headers.get("X-Cached-At")) < cacheTtl * 1000) {
+    // freshness uses the TTL the entry was stored with; a missing or bad X-Cache-Ttl is stale
+    if (hit && now - Number(hit.headers.get("X-Cached-At"))
+      < Number.parseInt(hit.headers.get("X-Cache-Ttl"), 10) * 1000) {
+      entry.cache = "hit";
       return hit.json();
     }
 
@@ -59,6 +78,7 @@ export function createClient(env, ctx) {
     } catch (e) {
       throw new ApiError(502, `Could not reach FTC API: ${e.message}`);
     }
+    entry.status = resp.status;
     const body = await resp.text();
     if (!resp.ok) {
       if (resp.status === 401) {
@@ -72,7 +92,8 @@ export function createClient(env, ctx) {
     const stored = new Response(JSON.stringify(data), {
       headers: {
         "Content-Type": "application/json",
-        "Cache-Control": `max-age=${cacheTtl}`,
+        "Cache-Control": `max-age=${ttl}`,
+        "X-Cache-Ttl": String(ttl),
         "X-Cached-At": String(now),
       },
     });
@@ -80,5 +101,5 @@ export function createClient(env, ctx) {
     if (ctx?.waitUntil) ctx.waitUntil(put);
     else await put;
     return data;
-  };
+  }
 }
