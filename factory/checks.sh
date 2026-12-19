@@ -11,6 +11,13 @@ set -euo pipefail
 MIN_LINE=90    # % of statements covered
 MIN_BRANCH=90  # % of branches covered
 
+ran=0
+
+# ---- Python backend (until server.py is removed) ----
+# Body left unindented so the heredoc's EOF terminator stays at column 0.
+if [ -f server.py ]; then
+ran=1
+
 # Dev dependencies live in a per-checkout .venv (gitignored).
 [ -x .venv/bin/python ] || python3 -m venv .venv
 .venv/bin/pip install -q --disable-pip-version-check -r requirements-dev.txt
@@ -41,3 +48,20 @@ failed = [name for name, value, floor in (("line", line, min_line), ("branch", b
 if failed:
     sys.exit(f"coverage below minimum: {', '.join(failed)}")
 EOF
+fi
+
+# ---- JavaScript Worker ----
+if [ -f package.json ]; then
+  ran=1
+  echo "== npm ci"
+  npm ci --no-audit --no-fund --loglevel=error
+  echo "== tests + coverage"
+  # Minimums and the measured files are set here, not in vitest.config,
+  # so a job can't lower them.
+  npx vitest run --coverage \
+    --coverage.include='src/**' \
+    --coverage.thresholds.lines="$MIN_LINE" \
+    --coverage.thresholds.branches="$MIN_BRANCH"
+fi
+
+[ "$ran" = 1 ] || { echo "no backend found: neither server.py nor package.json"; exit 1; }
