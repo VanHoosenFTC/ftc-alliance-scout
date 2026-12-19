@@ -1,0 +1,33 @@
+# ftc-alliance-scout
+
+Alliance scouting app for FIRST Tech Challenge, built on the
+[FTC Events API](https://ftc-events.firstinspires.org/api-docs/index.html).
+It defaults to the **BIOBUZZ** season (2026–2027).
+
+## Setup
+
+1. Request an API key at https://ftc-events.firstinspires.org/services/API.
+2. `cp .env.example .env` and fill in `FTC_API_USERNAME` and `FTC_API_TOKEN`.
+3. `python3 server.py`, then open http://localhost:8000
+
+You only need Python 3.9 or newer. There are no other dependencies.
+
+## How it works
+
+- `server.py` serves `static/` and calls the FTC API server-side, so your key never
+  reaches the browser. Responses are cached in memory (`CACHE_TTL`, 120s by default).
+- On first visit you choose a team, which is saved in `localStorage`. After that the app
+  opens on that team's home page.
+- **OPR** is calculated per event by least squares over qualification match final
+  scores, because the FTC API doesn't provide it.
+- **Record** counts every scored match the team played, qualification and playoff.
+
+## API
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/config` | Season and whether credentials are configured |
+| `GET /api/team/:num` | Team info (also checks the team is registered) |
+| `GET /api/team/:num/summary` | Team, season stats, and past and upcoming events with rank, record and OPR |
+
+Add `?season=YYYY` to use a different season.

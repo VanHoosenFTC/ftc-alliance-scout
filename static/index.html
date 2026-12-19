@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FTC Alliance Scout</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">FTC Alliance Scout <span id="season-tag" class="tag"></span></div>
+    <button id="change-team" class="link-btn" hidden>Change team</button>
+  </header>
+
+  <main id="app">
+    <section id="view-select" class="card narrow" hidden>
+      <h1>Pick your team</h1>
+      <p class="muted">Enter your FTC team number. We'll remember it on this device.</p>
+      <form id="team-form">
+        <input id="team-input" type="number" inputmode="numeric" min="1" placeholder="e.g. 25819" required autofocus>
+        <button type="submit" class="primary">Continue</button>
+      </form>
+      <div id="team-preview" class="preview" hidden></div>
+      <p id="select-error" class="error" hidden></p>
+    </section>
+
+    <section id="view-home" hidden>
+      <div id="home-content"></div>
+    </section>
+
+    <section id="view-loading" class="center" hidden>
+      <div class="spinner"></div>
+      <p class="muted" id="loading-text">Loading…</p>
+    </section>
+
+    <section id="view-error" class="card narrow" hidden>
+      <h2>Something went wrong</h2>
+      <p id="error-text" class="error"></p>
+      <button id="retry" class="primary">Retry</button>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

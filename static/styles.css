@@ -1,0 +1,104 @@
+:root {
+  --bg: #f5f6f8;
+  --card: #ffffff;
+  --text: #1b1f24;
+  --muted: #667085;
+  --border: #e4e7ec;
+  --accent: #2f6fde;
+  --red: #d93b3b;
+  --blue: #2f6fde;
+  --good: #1f9d55;
+  --warn: #c27c0e;
+  --radius: 12px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111418;
+    --card: #1a1e24;
+    --text: #e8eaed;
+    --muted: #98a2b3;
+    --border: #2b313a;
+    --accent: #5b8ff0;
+  }
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+h1, h2, h3 { margin: 0 0 .4em; line-height: 1.2; }
+.muted { color: var(--muted); }
+.error { color: var(--red); }
+
+.topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; z-index: 1;
+}
+.brand { font-weight: 700; letter-spacing: .2px; }
+.tag {
+  font-size: 12px; font-weight: 600; color: var(--accent);
+  border: 1px solid var(--accent); border-radius: 999px; padding: 1px 8px; margin-left: 6px;
+}
+.link-btn { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; }
+
+main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; }
+.narrow { max-width: 440px; margin: 40px auto; }
+.center { text-align: center; padding: 60px 0; }
+
+form { display: flex; gap: 8px; margin: 16px 0 8px; }
+input[type=number] {
+  flex: 1; font: inherit; font-size: 18px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text);
+}
+button.primary {
+  font: inherit; font-weight: 600; padding: 10px 16px; border: 0; border-radius: 8px;
+  background: var(--accent); color: #fff; cursor: pointer;
+}
+button.primary:disabled { opacity: .6; cursor: default; }
+.preview { margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--bg); }
+
+.team-header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+.team-number { font-size: 32px; font-weight: 800; color: var(--accent); }
+.team-name { font-size: 26px; font-weight: 700; }
+.team-meta { color: var(--muted); margin-bottom: 20px; }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 28px; }
+.stat { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+.stat .label { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+.stat .value { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stat .sub { font-size: 13px; color: var(--muted); }
+
+.section-title { display: flex; align-items: center; gap: 8px; margin: 24px 0 10px; font-size: 18px; }
+.count { font-size: 13px; color: var(--muted); font-weight: 400; }
+
+.events { display: grid; gap: 10px; }
+.event {
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 14px 16px; display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; align-items: center;
+}
+.event-name { font-weight: 650; }
+.event-meta { font-size: 13px; color: var(--muted); }
+.event-stats { display: flex; gap: 18px; text-align: right; font-variant-numeric: tabular-nums; }
+.event-stats .k { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: .4px; }
+.event-stats .v { font-weight: 700; font-size: 17px; }
+.pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; margin-left: 6px; vertical-align: 2px; }
+.pill.live { background: var(--red); color: #fff; }
+.pill.upcoming { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+.pill.remote { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.empty { padding: 16px; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius); text-align: center; }
+
+.spinner {
+  width: 32px; height: 32px; margin: 0 auto 12px; border-radius: 50%;
+  border: 3px solid var(--border); border-top-color: var(--accent); animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@media (max-width: 600px) {
+  .event { grid-template-columns: 1fr; }
+  .event-stats { text-align: left; }
+}
