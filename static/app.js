@@ -42,6 +42,121 @@ function ordinal(n) {
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
 }
 
+// ------------------------------------------------------------------ team picker
+
+let pickerCount = 0;
+
+// Turns a text input into a combobox that searches teams by number or name and
+// calls onSelect(number) when one is chosen from the list.
+function attachTeamPicker(input, { onSelect }) {
+  const id = `team-picker-${++pickerCount}`;
+  const wrap = document.createElement("div");
+  wrap.className = "team-picker";
+  input.before(wrap);
+  wrap.append(input);
+  const list = document.createElement("ul");
+  list.id = `${id}-list`;
+  list.className = "team-picker-list";
+  list.setAttribute("role", "listbox");
+  list.hidden = true;
+  wrap.append(list);
+
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-controls", list.id);
+  input.setAttribute("aria-expanded", "false");
+  input.setAttribute("autocomplete", "off");
+
+  let teams = [], active = -1, timer = null, latest = 0;
+
+  function setActive(i) {
+    active = i;
+    [...list.children].forEach((li, j) => {
+      li.setAttribute("aria-selected", String(j === i));
+      li.classList.toggle("active", j === i);
+    });
+    if (i < 0) return input.removeAttribute("aria-activedescendant");
+    input.setAttribute("aria-activedescendant", list.children[i].id);
+    list.children[i].scrollIntoView({ block: "nearest" });
+  }
+
+  // Also cancels any pending or in-flight search, so a late response can't reopen the list.
+  function close() {
+    clearTimeout(timer);
+    latest++;
+    teams = [];
+    list.hidden = true;
+    list.replaceChildren();
+    input.setAttribute("aria-expanded", "false");
+    setActive(-1);
+  }
+
+  function open(results) {
+    if (!results.length) return close();
+    teams = results;
+    list.innerHTML = teams.map((t, i) => {
+      const loc = [t.city, t.stateProv, t.country].filter(Boolean).join(", ");
+      return `<li id="${id}-opt-${i}" role="option" aria-selected="false">` +
+        `${esc(t.number)}${t.name ? ` – ${esc(t.name)}` : ""}` +
+        `${loc ? ` <span class="muted">(${esc(loc)})</span>` : ""}</li>`;
+    }).join("");
+    list.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+    setActive(-1);
+  }
+
+  function select(i) {
+    const num = teams[i].number;
+    input.value = String(num);
+    close();
+    onSelect(num);
+  }
+
+  input.addEventListener("input", () => {
+    const q = input.value.trim();
+    if (q.length < 2) return close();
+    clearTimeout(timer);
+    const req = ++latest;
+    timer = setTimeout(async () => {
+      try {
+        const data = await api(`/api/teams/search?q=${encodeURIComponent(q)}`);
+        if (req === latest) open(data.teams || []);
+      } catch {
+        if (req === latest) close();
+      }
+    }, 200);
+  });
+
+  input.addEventListener("keydown", (e) => {
+    if (list.hidden) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActive((active + 1) % teams.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive(active <= 0 ? teams.length - 1 : active - 1);
+    } else if (e.key === "Enter" && active >= 0) {
+      e.preventDefault(); // select instead of submitting the typed text
+      select(active);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    }
+  });
+
+  // mousedown (not click) so the input's blur doesn't close the list first
+  list.addEventListener("mousedown", (e) => {
+    const li = e.target.closest("[role=option]");
+    if (!li) return;
+    e.preventDefault();
+    select([...list.children].indexOf(li));
+  });
+
+  input.addEventListener("blur", close);
+  // so the list doesn't cover messages the form shows on submit
+  input.form?.addEventListener("submit", close);
+}
+
 // ------------------------------------------------------------------ team selection
 
 function showSelect() {
@@ -52,10 +167,17 @@ function showSelect() {
   $("team-input").focus();
 }
 
+attachTeamPicker($("team-input"), { onSelect: () => $("team-form").requestSubmit() });
+
 $("team-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const num = parseInt($("team-input").value, 10);
-  if (!num) return;
+  const value = $("team-input").value.trim();
+  const num = /^\d+$/.test(value) ? parseInt(value, 10) : 0;
+  if (!num) {
+    $("select-error").textContent = "Choose a team from the list or enter a team number.";
+    $("select-error").hidden = false;
+    return;
+  }
   const btn = e.submitter || $("team-form").querySelector("button");
   btn.disabled = true;
   $("select-error").hidden = true;
