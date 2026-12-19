@@ -178,6 +178,8 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .alliance-notes { border-top: 1px solid var(--border); padding-top: 10px; }
 .alliance-notes h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin: 0 0 6px; }
 .alliance-notes p { margin: 0; font-size: 14px; }
+.alliance-notes h4 { font-size: 13px; font-weight: 600; color: var(--text); margin: 0 0 4px; }
+.alliance-notes .notes + h4 { margin-top: 10px; }
 .notes { margin: 0; padding-left: 18px; font-size: 14px; display: grid; gap: 4px; overflow-wrap: anywhere; }
 .prediction {
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px;
