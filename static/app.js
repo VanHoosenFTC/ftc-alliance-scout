@@ -270,6 +270,53 @@ function eventList(list, emptyText) {
   return `<div class="events">${list.map(eventCard).join("")}</div>`;
 }
 
+// Rounds a raw tick interval up to 1, 2 or 5 times a power of ten.
+function niceStep(raw) {
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const norm = raw / mag;
+  return (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+}
+
+// Inline-SVG line chart of OPR at each past or live event, oldest first.
+function oprChart(events, teamNumber) {
+  const pts = events.filter((e) => e.status !== "upcoming" && typeof e.opr === "number");
+  if (!pts.length) return '<div class="empty">No OPR data yet this season.</div>';
+
+  let lo = Math.min(0, ...pts.map((e) => e.opr));
+  let hi = Math.max(0, ...pts.map((e) => e.opr));
+  if (hi === lo) hi = lo + 1;
+  const step = niceStep((hi - lo) / 4);
+  lo = Math.floor(lo / step) * step;
+  hi = Math.ceil(hi / step) * step;
+  const ticks = [];
+  for (let i = 0; i <= Math.round((hi - lo) / step); i++) ticks.push(Number((lo + i * step).toFixed(6)));
+
+  const W = Math.max(640, pts.length * 90), H = 240;
+  const left = 44, right = 16, top = 12, bottom = 32;
+  const plotW = W - left - right, plotH = H - top - bottom;
+  const inset = 32; // keeps the first and last labels clear of the axis and edge
+  const x = (i) => left + (pts.length === 1 ? plotW / 2 : inset + (i * (plotW - 2 * inset)) / (pts.length - 1));
+  const y = (v) => top + ((hi - v) / (hi - lo)) * plotH;
+  const r = (n) => Math.round(n * 10) / 10;
+
+  const grid = ticks.map((t) => `
+      <line class="opr-grid" x1="${left}" x2="${W - right}" y1="${r(y(t))}" y2="${r(y(t))}"></line>
+      <text class="opr-tick" x="${left - 6}" y="${r(y(t))}" text-anchor="end" dominant-baseline="middle">${t}</text>`).join("");
+  const line = pts.length > 1
+    ? `<polyline class="opr-line" points="${pts.map((e, i) => `${r(x(i))},${r(y(e.opr))}`).join(" ")}"></polyline>`
+    : "";
+  const marks = pts.map((e, i) => `
+      <circle class="opr-point" cx="${r(x(i))}" cy="${r(y(e.opr))}" r="5"><title>${esc(e.name)} · ${esc(fmtDates(e.dateStart, e.dateEnd))} · OPR ${fmtNum(e.opr)}</title></circle>
+      <text class="opr-label" x="${r(x(i))}" y="${H - 10}" text-anchor="middle">${esc(e.code)}</text>`).join("");
+
+  return `
+    <div class="opr-chart">
+      <svg viewBox="0 0 ${W} ${H}" style="min-width:${Math.round(W * 0.7)}px" role="img" aria-label="OPR by event for team ${esc(teamNumber)}">
+        ${grid}${line}${marks}
+      </svg>
+    </div>`;
+}
+
 function renderHome(d) {
   const t = d.team, s = d.stats;
   const loc = [t.city, t.stateProv, t.country].filter(Boolean).join(", ");
@@ -291,6 +338,9 @@ function renderHome(d) {
       <div class="stat"><div class="label">Latest OPR</div><div class="value">${fmtNum(s.latestOpr)}</div><div class="sub">Avg ${fmtNum(s.avgOpr)}</div></div>
       <div class="stat"><div class="label">Events</div><div class="value">${s.eventsPlayed}</div><div class="sub">${s.eventsUpcoming} upcoming</div></div>
     </div>
+
+    <h2 class="section-title">OPR by event</h2>
+    ${oprChart(d.events, t.number)}
 
     <h2 class="section-title">Upcoming events <span class="count">${future.length}</span></h2>
     ${eventList(future, "No upcoming events registered.")}

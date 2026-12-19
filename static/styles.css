@@ -134,6 +134,15 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .match-result.loss { color: var(--red-text); }
 .match-result.tie { color: var(--muted); }
 .match-empty { font-size: 13px; margin-top: 8px; }
+.opr-chart {
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 12px 8px; overflow-x: auto;
+}
+.opr-chart svg { display: block; width: 100%; height: auto; }
+.opr-grid { stroke: var(--border); stroke-width: 1; }
+.opr-tick, .opr-label { fill: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.opr-line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; }
+.opr-point { fill: var(--card); stroke: var(--accent); stroke-width: 2.5; }
 .empty { padding: 16px; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius); text-align: center; }
 
 .spinner {
