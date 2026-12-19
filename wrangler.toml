@@ -2,6 +2,13 @@ name = "ftc-alliance-scout"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
 
+# Cloudflare creates the DNS records and certificates for these on deploy.
+# The Cache API only works on these hostnames, not on workers.dev.
+routes = [
+  { pattern = "ftcalliancescout.com", custom_domain = true },
+  { pattern = "www.ftcalliancescout.com", custom_domain = true },
+]
+
 # static/ is served by Workers assets; only /api/* reaches the Worker
 [assets]
 directory = "./static"
