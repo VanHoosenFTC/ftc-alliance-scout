@@ -15,13 +15,19 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `latestAutoOpr`/`latestTeleopOpr`, from the same least squares over the
   qualification score details (`{season}/scores/{code}/qual`,
   `autoPoints`/`teleopPoints`, penalties excluded). Each event with stats costs
-  3 calls (matches, rankings, scores), so stats cover at most 16 events.
+  at most 9 subrequests (3 calls: matches, rankings, scores), and events are
+  planned in date-order batches against the client's remaining budget: 4 events
+  on a cold cache, up to 14 on a warm one. Later events get no stats.
   A scheduled handler loads the season's team list into Workers KV, and
   `/api/teams/search` matches teams by number prefix or name against that stored
   list. `index.js` routes `/api/*` and holds the `scheduled` handler, `ftc.js` is
   the API client (Basic auth from Worker secrets, responses cached with the Cache
   API for `CACHE_TTL`, or `CACHE_TTL_FINAL` for matches, rankings and score
-  details of ended events; `opts.cache === false` skips the Cache API), `summary.js` holds the
+  details of ended events; `opts.cache === false` skips the Cache API; it counts
+  every subrequest, fetch and Cache API `match`/`put`, and never makes more than
+  `MAX_OUTBOUND` (50): a cached call reserves 3 before it starts and gives back what
+  it didn't use, below 3 left it only fetches, at 0 it throws a 503 `ApiError`, and
+  `ftcGet.remaining()` returns what is left), `summary.js` holds the
   analytics and summaries, and `teams.js` the team-list walk and search.
   `index.js` writes one JSON log line per `/api/*` request (route, team, status,
   time and each FTC call), plus a `console.warn` for each FTC 429, and one per
@@ -112,8 +118,9 @@ To run the tests on their own: `npm test`.
 - Stay within the Workers free plan: Workers KV is allowed within its free-plan
   limits (the `TEAM_LIST` namespace), but no paid bindings (Durable Objects, Queues,
   D1, R2 and the like). Every invocation, request or scheduled run, makes at most 50
-  outbound calls (`MAX_OUTBOUND` in `src/ftc.js` for requests, `TEAM_PAGES_PER_RUN`
-  in `src/teams.js` for the scheduled walk).
+  subrequests, and every Cache API `match`/`put` counts as one alongside each
+  `fetch` (`MAX_OUTBOUND`, enforced by the client in `src/ftc.js`;
+  `TEAM_PAGES_PER_RUN` in `src/teams.js` for the scheduled walk).
 - The Worker reads credentials only from Worker secrets or `.dev.vars`, never from
   `wrangler.toml`.
 - Any string from the API that is rendered with `innerHTML` in `app.js` goes
