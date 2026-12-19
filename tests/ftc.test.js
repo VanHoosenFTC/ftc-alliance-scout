@@ -17,9 +17,10 @@ async function apiError(promise) {
 
 describe("config", () => {
   it("defaults season and cache TTL and parses them as integers", () => {
-    expect(config({})).toEqual({ username: "", token: "", season: 2026, cacheTtl: 120, configured: false });
-    expect(config({ ...ENV, FTC_SEASON: "2025", CACHE_TTL: "0" }))
-      .toMatchObject({ season: 2025, cacheTtl: 0, configured: true });
+    expect(config({})).toEqual({ username: "", token: "", season: 2026, cacheTtl: 120, cacheTtlFinal: 86400,
+      configured: false });
+    expect(config({ ...ENV, FTC_SEASON: "2025", CACHE_TTL: "0", CACHE_TTL_FINAL: "600" }))
+      .toMatchObject({ season: 2025, cacheTtl: 0, cacheTtlFinal: 600, configured: true });
     expect(config({ FTC_API_USERNAME: "user", FTC_API_TOKEN: "" }).configured).toBe(false);
   });
 });
@@ -99,6 +100,67 @@ describe("ftcGet", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(caches.default.puts).toHaveLength(1);
   });
+
+  for (const [label, failure] of [
+    ["404", () => new Response("missing", { status: 404 })],
+    ["429", () => new Response("slow down", { status: 429 })],
+    ["500", () => new Response("boom", { status: 500 })],
+    ["network error", () => { throw new TypeError("no route"); }],
+  ]) {
+    it(`${label} writes nothing to the cache and the next call fetches again`, async () => {
+      const fetch = vi.fn(async () => failure());
+      vi.stubGlobal("fetch", fetch);
+      const ftcGet = createClient(ENV, { waitUntil: vi.fn() });
+      await apiError(ftcGet("2026/events", undefined, { final: true }));
+      await apiError(ftcGet("2026/events", undefined, { final: true }));
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(caches.default.puts).toEqual([]);
+    });
+  }
+});
+
+describe("call records", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("records a miss with the FTC status, then a hit with status null", async () => {
+    respond(Response.json({ teams: [] }));
+    const clock = vi.spyOn(Date, "now").mockReturnValueOnce(1000).mockReturnValueOnce(1000)
+      .mockReturnValueOnce(1007).mockReturnValue(2000);
+    const calls = [];
+    const ftcGet = createClient(ENV, undefined, calls);
+    await ftcGet("2026/teams", { teamNumber: 1 });
+    await ftcGet("2026/teams", { teamNumber: 1 });
+    expect(clock).toHaveBeenCalled();
+    expect(calls).toEqual([
+      { path: "2026/teams?teamNumber=1", cache: "miss", status: 200, ms: 7 },
+      { path: "2026/teams?teamNumber=1", cache: "hit", status: null, ms: 0 },
+    ]);
+  });
+
+  it("records error statuses, null for a network failure, and nothing without credentials", async () => {
+    respond(new Response("slow down", { status: 429 }), new Response("no", { status: 401 }));
+    const calls = [];
+    const ftcGet = createClient(ENV, undefined, calls);
+    await apiError(ftcGet("2026/rankings/X"));
+    await apiError(ftcGet("2026/events"));
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("no route"); }));
+    await apiError(ftcGet("2026/matches/X"));
+    expect(calls.map(({ path, cache, status }) => [path, cache, status])).toEqual([
+      ["2026/rankings/X", "miss", 429],
+      ["2026/events", "miss", 401],
+      ["2026/matches/X", "miss", null],
+    ]);
+    for (const c of calls) expect(typeof c.ms).toBe("number");
+
+    const none = [];
+    await apiError(createClient({}, undefined, none)("2026/events"));
+    expect(none).toEqual([]);
+  });
+
+  it("works without a collector", async () => {
+    respond(Response.json({ n: 1 }));
+    expect(await createClient(ENV)("2026/events")).toEqual({ n: 1 });
+  });
 });
 
 describe("Cache API", () => {
@@ -117,7 +179,7 @@ describe("Cache API", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("stores only the JSON body, a timestamp and max-age, with no credentials", async () => {
+  it("stores only the JSON body, a timestamp, max-age and its TTL, with no credentials", async () => {
     respond(Response.json({ teams: [{ teamNumber: 1 }] }));
     vi.spyOn(Date, "now").mockReturnValue(1234);
     await createClient({ ...ENV, FTC_API_USERNAME: "scout-user", FTC_API_TOKEN: "sekret-token" })(
@@ -129,6 +191,7 @@ describe("Cache API", () => {
     expect(Object.fromEntries(stored.headers)).toEqual({
       "cache-control": "max-age=120",
       "content-type": "application/json",
+      "x-cache-ttl": "120",
       "x-cached-at": "1234",
     });
     const body = await stored.text();
@@ -139,6 +202,48 @@ describe("Cache API", () => {
       expect(text).not.toContain("sekret-token");
       expect(text).not.toContain(auth);
     }
+  });
+
+  it("final stores with CACHE_TTL_FINAL and is served past CACHE_TTL until CACHE_TTL_FINAL", async () => {
+    const fetch = respond(Response.json({ n: 1 }), Response.json({ n: 2 }));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const ftcGet = createClient(ENV);
+    expect((await ftcGet("2026/matches/X", undefined, { final: true })).n).toBe(1);
+    const [[, stored]] = caches.default.puts;
+    expect(stored.headers.get("Cache-Control")).toBe("max-age=86400");
+    expect(stored.headers.get("X-Cache-Ttl")).toBe("86400");
+    clock.mockReturnValue(1_000_000 + 120_001);
+    expect((await ftcGet("2026/matches/X", undefined, { final: true })).n).toBe(1);
+    expect((await ftcGet("2026/matches/X")).n).toBe(1); // the entry's own TTL decides
+    expect(fetch).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(1_000_000 + 86_400_000);
+    expect((await ftcGet("2026/matches/X", undefined, { final: true })).n).toBe(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("a short-TTL entry is refetched after CACHE_TTL even when the call asks for final", async () => {
+    const fetch = respond(Response.json({ n: 1 }), Response.json({ n: 2 }));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const ftcGet = createClient(ENV);
+    expect((await ftcGet("2026/matches/X", undefined, { final: false })).n).toBe(1);
+    clock.mockReturnValue(1_000_000 + 120_000);
+    expect((await ftcGet("2026/matches/X", undefined, { final: true })).n).toBe(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(caches.default.puts.map(([, r]) => r.headers.get("X-Cache-Ttl"))).toEqual(["120", "86400"]);
+  });
+
+  it("an entry without a valid X-Cache-Ttl is stale", async () => {
+    const fetch = respond(Response.json({ n: 2 }), Response.json({ n: 3 }));
+    vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const url = `${API_BASE}/2026/events`;
+    const old = { "X-Cached-At": "1000000", "Cache-Control": "max-age=120" };
+    await caches.default.put(new Request(url), Response.json({ n: 1 }, { headers: old }));
+    const ftcGet = createClient(ENV);
+    expect((await ftcGet("2026/events")).n).toBe(2);
+    await caches.default.put(new Request(url),
+      Response.json({ n: 1 }, { headers: { ...old, "X-Cache-Ttl": "soon" } }));
+    expect((await ftcGet("2026/events")).n).toBe(3);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("hands the cache write to ctx.waitUntil when there is a ctx", async () => {

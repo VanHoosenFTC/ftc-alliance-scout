@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError } from "../src/ftc.js";
+import { API_BASE, ApiError, createClient } from "../src/ftc.js";
 import {
   allianceTeams, computeOpr, eventStatus, eventSummary, isScored, parseDate, solveLinear,
   teamInfo, teamSummary, todayUtc,
 } from "../src/summary.js";
-import { EVENT_FUTURE, EVENT_PAST, MATCHES, TODAY, fakeApi, match } from "./fixtures.js";
+import { EVENT_FUTURE, EVENT_PAST, MATCHES, TODAY, fakeApi, match, serveUpstream } from "./fixtures.js";
+
+const EVENT_LIVE = { ...EVENT_PAST, code: "USMILIVE", dateStart: `${TODAY}T00:00:00`, dateEnd: "2026-12-19T00:00:00" };
 
 const noCalls = () => vi.fn(() => { throw new Error("no calls"); });
 
@@ -147,6 +149,21 @@ describe("eventSummary", () => {
     expect(s).toMatchObject({ record: { wins: 0, losses: 0, ties: 0 }, teamCount: null, matches: [] });
   });
 
+  it("completed events ask for the long TTL, live events do not", async () => {
+    let api = fakeApi();
+    await eventSummary(api, 2026, EVENT_PAST, 1, TODAY);
+    expect(api.mock.calls).toEqual([
+      ["2026/matches/USMIQ1", undefined, { final: true }],
+      ["2026/rankings/USMIQ1", undefined, { final: true }],
+    ]);
+    api = fakeApi();
+    await eventSummary(api, 2026, EVENT_LIVE, 1, TODAY);
+    expect(api.mock.calls).toEqual([
+      ["2026/matches/USMILIVE", undefined, { final: false }],
+      ["2026/rankings/USMILIVE", undefined, { final: false }],
+    ]);
+  });
+
   it("completed event lists team matches", async () => {
     const api = fakeApi();
     const s = await eventSummary(api, 2026, EVENT_PAST, 1, TODAY);
@@ -200,6 +217,22 @@ describe("eventSummary", () => {
 });
 
 describe("team", () => {
+  it("caches an ended event's matches and rankings for CACHE_TTL_FINAL, a live event's for CACHE_TTL", async () => {
+    serveUpstream(fakeApi({ events: [EVENT_PAST, EVENT_LIVE, EVENT_FUTURE] }));
+    const api = createClient({ FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", CACHE_TTL: "120" });
+    await teamSummary(api, 2026, 1, TODAY);
+    const ttls = Object.fromEntries(caches.default.puts.map(([key, r]) => [key.url.slice(API_BASE.length + 1),
+      [r.headers.get("Cache-Control"), r.headers.get("X-Cache-Ttl")]]));
+    expect(ttls).toEqual({
+      "2026/teams?teamNumber=1": ["max-age=120", "120"],
+      "2026/events?teamNumber=1": ["max-age=120", "120"],
+      "2026/matches/USMIQ1": ["max-age=86400", "86400"],
+      "2026/rankings/USMIQ1": ["max-age=86400", "86400"],
+      "2026/matches/USMILIVE": ["max-age=120", "120"],
+      "2026/rankings/USMILIVE": ["max-age=120", "120"],
+    });
+  });
+
   it("teamInfo not registered", async () => {
     await expect(teamInfo(fakeApi({ teams: [] }), 2026, 42)).rejects.toMatchObject({
       status: 404, message: "Team 42 is not registered for the 2026 season.",

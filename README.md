@@ -45,6 +45,8 @@ in Claude Code; `AGENTS.md` has the details.
   reaches the browser. Responses are cached in memory (`CACHE_TTL`, 120s by default).
   The Worker does the same with its secrets, caches responses with the Cache API, and
   keeps the season's team list in memory per isolate for an hour.
+  Matches and rankings of ended events are cached for a day (`CACHE_TTL_FINAL`), and
+  each API request writes one JSON log line, readable in Workers Logs or `npx wrangler tail`.
 - On first visit you choose a team, which is saved in `localStorage`. After that the app
   opens on that team's home page.
 - **OPR** is calculated per event by least squares over qualification match final

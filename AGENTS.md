@@ -16,12 +16,16 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
 - `src/`: the same HTTP API as a Cloudflare Worker in plain JavaScript (ES
   modules, no runtime npm dependencies). `index.js` routes `/api/*`, `ftc.js` is
   the API client (Basic auth from Worker secrets, responses cached with the Cache
-  API for `CACHE_TTL`), `summary.js` holds the analytics and summaries, and
-  `teams.js` the team list and search. The team list is cached per isolate: in
+  API for `CACHE_TTL`, or `CACHE_TTL_FINAL` for matches and rankings of ended
+  events), `summary.js` holds the analytics and summaries, and `teams.js` the
+  team list and search. `index.js` writes one JSON log line per `/api/*` request
+  (route, team, status, time and each FTC call), plus a `console.warn` for each
+  FTC 429, and never logs credentials. The team list is cached per isolate: in
   memory for an hour, with single-flight loading, so it is best effort.
 - `wrangler.toml`: the Worker config. Workers static assets serve `static/` with a
   single-page-app fallback; only `/api/*` runs the Worker first. `[vars]` holds
-  `FTC_SEASON` and `CACHE_TTL`.
+  `FTC_SEASON`, `CACHE_TTL` and `CACHE_TTL_FINAL`; `[observability]` enables
+  Workers Logs.
 - `package.json`: dev tools only (`wrangler`, `vitest`, `@vitest/coverage-v8`),
   with `package-lock.json` committed.
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.

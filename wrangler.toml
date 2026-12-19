@@ -13,3 +13,8 @@ run_worker_first = ["/api/*"]
 [vars]
 FTC_SEASON = "2026" # 2026 = BIOBUZZ (2026-2027)
 CACHE_TTL = "120"
+CACHE_TTL_FINAL = "86400" # matches and rankings of events that ended before today
+
+# Workers Logs: the one JSON log line per /api/* request
+[observability]
+enabled = true
