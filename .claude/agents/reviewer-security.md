@@ -43,24 +43,21 @@ is in the main checkout; your one file goes there.
 - **Payments and identity**: anything that can grant access, skip a webhook
   signature check, or change who a user is.
 - **Abuse**: public endpoints that can be spammed without a rate limit.
-- **Secrets**: keys, credentials or `.env` values in commits.
+- **Secrets**: keys, credentials or `.dev.vars` (and `.env`) values in commits.
 - **Dependencies**: new packages, and whether they are needed and maintained.
 
 This project's hot spots:
 
-- **FTC API credentials**: `FTC_API_USERNAME` and `FTC_API_TOKEN` load from `.env`
-  in `server.py` and must only ever go in the `Authorization` header to
-  `ftc-api.firstinspires.org`. Never in a response, a log line, an error message,
-  the front end, or a commit.
-- **The proxy in `server.py`**: `/api/*` routes call the FTC API with those
-  credentials. A route must not forward caller-chosen paths or hosts upstream
-  (an open proxy on our key), and route parameters must be validated (team
-  numbers and seasons are integers).
-- **Static serving**: `Handler` serves `static/` with `SimpleHTTPRequestHandler`.
-  Watch for anything that serves files outside `static/` (path traversal,
-  `.env`).
-- **Binding**: the server listens on `127.0.0.1`. Exposing it on other
-  interfaces exposes the proxy.
+- **FTC API credentials**: `FTC_API_USERNAME` and `FTC_API_TOKEN` load from
+  Worker secrets when deployed, or from `.dev.vars` locally, and must only ever go
+  in the `Authorization` header to `ftc-api.firstinspires.org`. Never in a
+  response, a log line, an error message, the front end, or a commit.
+- **The `/api/*` proxy in `src/index.js` and `src/ftc.js`**: routes call the FTC
+  API with those credentials. A route must not forward caller-chosen paths or
+  hosts upstream (an open proxy on our key), and route parameters must be
+  validated (team numbers and seasons are integers).
+- **Static serving**: Workers assets serve `static/` (see `wrangler.toml`).
+  Watch for anything that would expose `.dev.vars` or files outside `static/`.
 - **DOM rendering in `static/app.js`**: team names, event names and venues come
   from the API and are rendered with `innerHTML`; every such string must pass
   through `esc()`.

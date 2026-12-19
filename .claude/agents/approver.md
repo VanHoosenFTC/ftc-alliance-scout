@@ -54,8 +54,8 @@ ESCALATE if any of them fails, or if the change:
 - changes how FTC API credentials are loaded, stored or sent, or what the
   `/api/*` proxy forwards upstream;
 - makes the server listen on anything other than `127.0.0.1`;
-- adds a runtime dependency (`server.py` is standard library only) or a dev
-  dependency in `requirements-dev.txt`;
+- adds a runtime npm dependency (`src/` has none, and dev tools go in
+  `devDependencies` in `package.json`);
 - changes how OPR, rank or records are calculated: teams make alliance picks on
   these numbers;
 - changes `CACHE_TTL` or how many FTC API requests a page makes.
