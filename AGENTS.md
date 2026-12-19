@@ -10,9 +10,12 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   proxies and caches the FTC Events API (Basic auth stays server-side), and
   builds team summaries: record, OPR (least squares over qualification match
   scores) and past or upcoming events, with each past event's match results for
-  the team.
+  the team. `/api/teams/search` matches teams by number prefix or name against
+  the season's full, paged team list, which it caches in memory for an hour.
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.
-  `app.js` holds the views; `styles.css` holds the design tokens in `:root`.
+  `app.js` holds the views and `attachTeamPicker(input, { onSelect })`, a reusable
+  team autocomplete for any text input; `styles.css` holds the design tokens in
+  `:root`.
   `index.html` has a static footer that credits the FTC Events API; it must stay
   outside `<main id="app">` so it shows on every view.
 - `tests/test_server.py`: `unittest` tests for `server.py`, with the FTC API mocked.
