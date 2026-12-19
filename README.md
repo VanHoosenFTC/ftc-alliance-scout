@@ -12,6 +12,16 @@ It defaults to the **BIOBUZZ** season (2026–2027).
 
 You only need Python 3.9 or newer. There are no other dependencies.
 
+## Run the Cloudflare Worker locally
+
+`src/` holds the same backend as a Cloudflare Worker, which serves `static/` as
+Workers static assets. `server.py` stays until it is retired (#7).
+
+1. `cp .dev.vars.example .dev.vars` and fill in `FTC_API_USERNAME` and `FTC_API_TOKEN`.
+   When deployed, set them as Worker secrets (`npx wrangler secret put FTC_API_TOKEN`).
+2. `npm ci`
+3. `npx wrangler dev`, then open the URL it prints (http://localhost:8787 by default).
+
 ## Tests
 
 ```bash
@@ -19,7 +29,10 @@ bash factory/checks.sh
 ```
 
 This creates `.venv`, installs the dev dependencies (`coverage`) and runs the
-`unittest` suite. It fails if line or branch coverage drops below 90%.
+`unittest` suite. It also runs `npm ci` and the Worker's Vitest suite. It fails if
+line or branch coverage drops below 90% in either.
+
+To run the Worker tests on their own: `npm test`.
 
 ## Software factory
 
@@ -30,6 +43,8 @@ in Claude Code; `AGENTS.md` has the details.
 
 - `server.py` serves `static/` and calls the FTC API server-side, so your key never
   reaches the browser. Responses are cached in memory (`CACHE_TTL`, 120s by default).
+  The Worker does the same with its secrets, caches responses with the Cache API, and
+  keeps the season's team list in memory per isolate for an hour.
 - On first visit you choose a team, which is saved in `localStorage`. After that the app
   opens on that team's home page.
 - **OPR** is calculated per event by least squares over qualification match final
@@ -45,4 +60,5 @@ in Claude Code; `AGENTS.md` has the details.
 | `GET /api/team/:num/summary` | Team, season stats, and past and upcoming events with rank, record and OPR |
 | `GET /api/teams/search?q=` | Teams in the current season only, by number prefix or name substring; up to 10 results |
 
-Add `?season=YYYY` to use a different season.
+Both backends serve the same endpoints. Add `?season=YYYY` to the team endpoints to use a
+different season. The Worker returns 400 for a `season` that isn't a number.
