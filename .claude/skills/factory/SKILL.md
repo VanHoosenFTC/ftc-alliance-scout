@@ -130,7 +130,12 @@ gate's `round-<N-1>/checks.md`, the reviews in `round-<N-1>/`, or
 message**, so they run in parallel: `subagent_type` `reviewer-<r>`, model from
 the same map, prompt `<header> Review round <N>.` plus the port for `ux` and
 `ui`. **WAIT FOR ALL.** Each time one finishes, run
-`factory/bin/job sync <id>` so the dashboard fills in. When every reviewer has
+`factory/bin/job sync <id>` so the dashboard fills in. If its
+`round-<N>/review-<r>.md` is missing, the review didn't happen, whatever its
+reply says: never write the file yourself. Spawn a new `reviewer-<r>` for the
+same round, telling it the last one returned without writing the file. If
+that one also returns without the file, stop this job and tell the user.
+A reviewer has finished only when its file exists. When every reviewer has
 finished:
 
 - all PASS: `factory/bin/job advance <id> approve`, then spawn `approver` with

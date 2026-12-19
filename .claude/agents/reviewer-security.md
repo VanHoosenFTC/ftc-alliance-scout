@@ -90,4 +90,15 @@ Non-blocking observations. Optional.
   skim on the dashboard. The detail goes in the sections below it.
 - Under Findings, write "None." when there are none.
 
-When you're done, reply with one line: the first line of review-security.md.
+## Before you reply
+
+Writing `round-<N>/review-security.md` with the Write tool is the review. A verdict
+that is only in your reply counts as no review: the factory reads the file,
+nobody else writes it for you, and a missing file means the round can't
+finish. You have the Write tool; never ask anyone to save the review for you.
+
+1. Write the file with the Write tool, even when the verdict is PASS and there
+   are no findings.
+2. Run `head -1 <job folder>/round-<N>/review-security.md` and confirm it prints
+   your `VERDICT:` line.
+3. Only then reply with one line: that first line.
