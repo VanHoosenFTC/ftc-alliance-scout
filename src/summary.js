@@ -240,7 +240,8 @@ export async function eventSummary(api, season, ev, team, today) {
       else continue;
       // Predicted scores are alliance OPR sums, only when every team has an OPR at this event
       const known = red.length && blue.length && [...red, ...blue].every((n) => oprs.has(n));
-      const sum = (ts) => round2(ts.reduce((s, n) => s + oprs.get(n), 0));
+      // A negative OPR counts as 0 in the prediction; each team's own OPR stays signed
+      const sum = (ts) => round2(ts.reduce((s, n) => s + Math.max(0, oprs.get(n)), 0));
       upcoming.push({
         name: m.description || `Match ${m.matchNumber ?? "None"}`,
         level: "Qual",
