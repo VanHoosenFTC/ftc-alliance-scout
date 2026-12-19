@@ -39,7 +39,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.
   `app.js` holds the views and `attachTeamPicker(input, { onSelect })`, a reusable
   team autocomplete for any text input; the team view includes an inline-SVG
-  OPR-by-event chart with each point's OPR labelled. The alliance builder view (`view-alliance`) opens from the
+  OPR-by-event chart with each point's OPR labelled. The alliance builder view
+  (`view-alliance`) opens from the
   "Alliance builder" button on each event card: two Red and two Blue team slots,
   each loading the team's `/api/team/:n/summary`, and a prediction from the OPR
   sums, using each team's OPR at this event or else the season's latest.
