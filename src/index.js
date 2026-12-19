@@ -11,8 +11,23 @@ function json(status, payload) {
   });
 }
 
-async function route(url, env, ctx) {
-  const path = url.pathname;
+const ROUTES = [
+  ["/api/config", /^\/api\/config$/],
+  ["/api/teams/search", /^\/api\/teams\/search$/],
+  ["/api/team/:n", /^\/api\/team\/(\d+)$/],
+  ["/api/team/:n/summary", /^\/api\/team\/(\d+)\/summary$/],
+];
+
+/** The route pattern and team number for a pathname; route is null when nothing matches. */
+function matchRoute(path) {
+  for (const [route, re] of ROUTES) {
+    const m = re.exec(path);
+    if (m) return { route, team: m[1] === undefined ? null : Number(m[1]) };
+  }
+  return { route: null, team: null };
+}
+
+async function handle(url, env, ctx, calls, route, team) {
   const cfg = config(env);
   const param = url.searchParams.get("season");
   if (param !== null && !/^[0-9]+$/.test(param)) {
@@ -20,15 +35,13 @@ async function route(url, env, ctx) {
   }
   const season = param === null ? cfg.season : Number(param);
 
-  if (path === "/api/config") return json(200, { season: cfg.season, configured: cfg.configured });
-  const api = createClient(env, ctx);
-  if (path === "/api/teams/search") {
+  if (route === "/api/config") return json(200, { season: cfg.season, configured: cfg.configured });
+  const api = createClient(env, ctx, calls);
+  if (route === "/api/teams/search") {
     return json(200, { teams: await searchTeams(api, cfg.season, url.searchParams.get("q") ?? "") });
   }
-  let m = /^\/api\/team\/(\d+)$/.exec(path);
-  if (m) return json(200, await teamInfo(api, season, Number(m[1])));
-  m = /^\/api\/team\/(\d+)\/summary$/.exec(path);
-  if (m) return json(200, await teamSummary(api, season, Number(m[1])));
+  if (route === "/api/team/:n") return json(200, await teamInfo(api, season, team));
+  if (route === "/api/team/:n/summary") return json(200, await teamSummary(api, season, team));
   return json(404, { error: "Not found" });
 }
 
@@ -36,11 +49,30 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+    const started = Date.now();
+    const { route, team } = matchRoute(url.pathname);
+    const calls = []; // this request's FTC calls, for its log line
+    let response;
     try {
-      return await route(url, env, ctx);
+      response = await handle(url, env, ctx, calls, route, team);
     } catch (e) {
-      if (e instanceof ApiError) return json(e.status, { error: e.message });
-      return json(500, { error: `Server error: ${e.message}` });
+      if (e instanceof ApiError) response = json(e.status, { error: e.message });
+      else response = json(500, { error: `Server error: ${e.message}` });
     }
+
+    // One JSON line per request for Workers Logs: no credentials, query strings or error text
+    const name = route ?? url.pathname;
+    for (const call of calls.filter((c) => c.status === 429)) {
+      console.warn(JSON.stringify({ msg: "FTC API rate limited (429)", route: name, path: call.path }));
+    }
+    console.log(JSON.stringify({
+      route: name,
+      team,
+      status: response.status,
+      totalMs: Date.now() - started,
+      ftc: calls,
+      rateLimited: calls.some((c) => c.status === 429),
+    }));
+    return response;
   },
 };

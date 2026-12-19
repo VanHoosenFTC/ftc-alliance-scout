@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.js";
 import { API_BASE, ApiError } from "../src/ftc.js";
 import { EVENT_PAST, MATCHES, fakeApi, pagedTeams, serveUpstream, team } from "./fixtures.js";
@@ -17,6 +17,22 @@ async function get(path, e = env()) {
   const r = await worker.fetch(new Request(`http://localhost${path}`), e, { waitUntil: () => {} });
   return { status: r.status, ctype: r.headers.get("Content-Type"), cache: r.headers.get("Cache-Control"),
     body: await r.text() };
+}
+
+beforeEach(() => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+afterEach(() => vi.restoreAllMocks());
+
+/** The parsed log lines written since the last call. */
+function logLines() {
+  const lines = console.log.mock.calls.map((args) => {
+    expect(args).toHaveLength(1);
+    return JSON.parse(args[0]);
+  });
+  console.log.mockClear();
+  return lines;
 }
 
 const noUpstream = () => serveUpstream(() => { throw new Error("no calls"); });
@@ -205,5 +221,118 @@ describe("handler", () => {
     expect(JSON.parse(last.body).teams.map((t) => t.number)).toEqual([1049]);
     expect(JSON.parse((await get("/api/teams/search?q=1050")).body).teams).toEqual([]);
     expect(fetch).toHaveBeenCalledTimes(50); // warm list
+  });
+});
+
+describe("request log", () => {
+  it("writes one JSON line per api request with exactly the documented keys", async () => {
+    serveUpstream(fakeApi());
+    await get("/api/team/1/summary");
+    const [line, ...rest] = logLines();
+    expect(rest).toEqual([]);
+    expect(Object.keys(line).sort()).toEqual(["ftc", "rateLimited", "route", "status", "team", "totalMs"]);
+    expect(line).toMatchObject({ route: "/api/team/:n/summary", team: 1, status: 200, rateLimited: false });
+    expect(typeof line.totalMs).toBe("number");
+    expect(line.ftc.map((c) => c.path)).toEqual(["2026/teams?teamNumber=1", "2026/events?teamNumber=1",
+      "2026/matches/USMIQ1", "2026/rankings/USMIQ1"]);
+    for (const c of line.ftc) {
+      expect(c).toMatchObject({ cache: "miss", status: 200 });
+      expect(c.path.startsWith("2026/")).toBe(true);
+      expect(c.path).not.toContain("https://");
+      expect(typeof c.ms).toBe("number");
+    }
+
+    await get("/api/team/1/summary");
+    const [again] = logLines();
+    expect(again.ftc).toHaveLength(4);
+    for (const c of again.ftc) expect(c).toMatchObject({ cache: "hit", status: null });
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it("logs the team route and an FTC error", async () => {
+    serveUpstream(() => { throw new ApiError(500, "boom"); });
+    const { status } = await get("/api/team/7");
+    expect(status).toBe(500);
+    const [line] = logLines();
+    expect(line).toEqual({ route: "/api/team/:n", team: 7, status: 500, totalMs: line.totalMs,
+      ftc: [{ path: "2026/teams?teamNumber=7", cache: "miss", status: 500, ms: line.ftc[0].ms }],
+      rateLimited: false });
+    expect(JSON.stringify(line)).not.toContain("boom");
+  });
+
+  it("logs config, search, 404 and 400 without query strings, and nothing for assets", async () => {
+    const fetch = serveUpstream(pagedTeams([[team(25819, "Buzz Bots")]], 1));
+    await get("/api/config");
+    await get("/api/teams/search?q=Buzz");
+    await get("/api/nope?x=1");
+    await get("/api/team/1?season=abc");
+    await get("/api/team/:n");
+    await get("/app.js");
+    await get("/");
+    const lines = logLines();
+    expect(lines.map(({ route, team, status }) => [route, team, status])).toEqual([
+      ["/api/config", null, 200],
+      ["/api/teams/search", null, 200],
+      ["/api/nope", null, 404],
+      ["/api/team/:n", 1, 400],
+      ["/api/team/:n", null, 404],
+    ]);
+    expect(lines[0].ftc).toEqual([]);
+    expect(lines[1].ftc.map((c) => c.path)).toEqual(["2026/teams?page=1"]);
+    for (const l of [lines[2], lines[3], lines[4]]) expect(l.ftc).toEqual([]);
+    const text = JSON.stringify(lines);
+    expect(text).not.toContain("Buzz");
+    expect(text).not.toContain("x=1");
+    expect(text).not.toContain("abc");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs an unexpected error as 500", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("kaboom")));
+    await get("/api/team/1");
+    const [line] = logLines();
+    expect(line).toMatchObject({ route: "/api/team/:n", team: 1, status: 500 });
+    expect(JSON.stringify(line)).not.toContain("kaboom");
+  });
+
+  it("a swallowed 429 on rankings is still flagged and warned about", async () => {
+    serveUpstream(fakeApi({ events: [EVENT_PAST], rankingsError: new ApiError(429, "slow down") }));
+    const { status } = await get("/api/team/1/summary");
+    expect(status).toBe(200);
+    const [line] = logLines();
+    expect(line.status).toBe(200);
+    expect(line.rateLimited).toBe(true);
+    expect(line.ftc.find((c) => c.status === 429).path).toBe("2026/rankings/USMIQ1");
+    expect(console.warn).toHaveBeenCalledTimes(1);
+    const [args] = console.warn.mock.calls;
+    expect(args).toHaveLength(1);
+    expect(JSON.parse(args[0])).toEqual({ msg: "FTC API rate limited (429)", route: "/api/team/:n/summary",
+      path: "2026/rankings/USMIQ1" });
+  });
+
+  it("a 429 on the team lookup is the Worker's status too", async () => {
+    serveUpstream(() => { throw new ApiError(429, "slow down"); });
+    const { status } = await get("/api/team/1");
+    expect(status).toBe(429);
+    const [line] = logLines();
+    expect(line).toMatchObject({ status: 429, rateLimited: true });
+    expect(line.ftc.map((c) => c.status)).toEqual([429]);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs never contain the credentials, their base64 form or the Authorization header", async () => {
+    const e = env({ FTC_API_USERNAME: "scout-user", FTC_API_TOKEN: "sekret-token" });
+    serveUpstream(fakeApi({ events: [EVENT_PAST], rankingsError: new ApiError(429, "slow down") }));
+    await get("/api/team/1/summary", e);
+    await get("/api/teams/search?q=25", e);
+    serveUpstream(() => { throw new ApiError(401, "bad"); });
+    await get("/api/team/2", e);
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("no route"); }));
+    await get("/api/team/3", e);
+    const text = [...console.log.mock.calls, ...console.warn.mock.calls].flat().join("\n");
+    expect(console.log).toHaveBeenCalledTimes(4);
+    for (const secret of ["scout-user", "sekret-token", btoa("scout-user:sekret-token"), "Authorization"]) {
+      expect(text).not.toContain(secret);
+    }
   });
 });
