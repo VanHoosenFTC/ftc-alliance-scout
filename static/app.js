@@ -234,7 +234,7 @@ function eventCard(ev) {
     details = `
       <details class="event-matches">
         <summary>Matches (${matches.length})</summary>
-        ${matches.length ? `<div class="match-list">${matches.map(matchRow).join("")}</div>`
+        ${matches.length ? `<div class="match-list">${matches.map((m, i) => matchRow(m, ev.code, i)).join("")}</div>`
           : '<div class="muted match-empty">No scored matches for this team at this event.</div>'}
       </details>`;
   }
@@ -250,20 +250,20 @@ function eventCard(ev) {
     </div>`;
 }
 
-function matchRow(m) {
+function matchRow(m, code, index) {
   const teams = (list) => (list && list.length ? list.map(esc).join(", ") : "—");
   const red = esc(m.redScore), blue = esc(m.blueScore);
   const result = { W: "win", L: "loss", T: "tie" }[m.result] || "";
   return `
-    <div class="match ${m.alliance === "blue" ? "blue" : "red"}">
-      <div class="match-name">${esc(m.name)} <span class="muted">${esc(m.level)}</span></div>
-      <div class="match-teams">
+    <button type="button" class="match ${m.alliance === "blue" ? "blue" : "red"}" data-code="${esc(code)}" data-match="${index}" title="Open in alliance builder">
+      <span class="match-name">${esc(m.name)} <span class="muted">${esc(m.level)}</span></span>
+      <span class="match-teams">
         <span class="alliance-label">${m.alliance === "blue" ? "Blue" : "Red"}</span>
         with ${teams(m.partners)} <span class="muted">vs</span> ${teams(m.opponents)}
-      </div>
-      <div class="match-score">${m.alliance === "red" ? `<b>${red}</b>` : red}-${m.alliance === "blue" ? `<b>${blue}</b>` : blue}</div>
-      <div class="match-result ${result}">${esc(m.result)}</div>
-    </div>`;
+      </span>
+      <span class="match-score">${m.alliance === "red" ? `<b>${red}</b>` : red}-${m.alliance === "blue" ? `<b>${blue}</b>` : blue}</span>
+      <span class="match-result ${result}">${esc(m.result)}</span>
+    </button>`;
 }
 
 function eventList(list, emptyText) {
@@ -405,21 +405,37 @@ let allianceEvent = null;
 const slots = SLOT_NAMES.map(() => ({ status: "empty", token: 0 }));
 
 $("home-content").addEventListener("click", (e) => {
-  const btn = e.target.closest(".alliance-btn");
+  const btn = e.target.closest(".alliance-btn, button.match");
   if (!btn || !lastSummary) return;
   const ev = lastSummary.events.find((x) => x.code === btn.dataset.code);
-  if (ev) openAlliance(ev);
+  if (!ev) return;
+  if (!btn.classList.contains("match")) return openAlliance(ev);
+  const m = (ev.matches || [])[Number(btn.dataset.match)];
+  if (m) openAlliance(ev, matchTeams(m));
 });
+
+// The match's four slot values in SLOT_NAMES order, with the viewed team first on its alliance.
+function matchTeams(m) {
+  const own = [lastSummary.team.number, ...(m.partners || [])].slice(0, 2);
+  const opp = (m.opponents || []).slice(0, 2);
+  const [red, blue] = m.alliance === "blue" ? [opp, own] : [own, opp];
+  return [red[0], red[1], blue[0], blue[1]];
+}
 
 $("alliance-back").addEventListener("click", () => show("view-home"));
 
-function openAlliance(ev) {
+function openAlliance(ev, teams = []) {
   allianceEvent = ev;
   $("alliance-title").textContent = ev.name;
   $("alliance-dates").textContent = fmtDates(ev.dateStart, ev.dateEnd);
   slots.forEach((_, i) => {
     $(`slot-${i}`).value = "";
     setSlot(i, { status: "empty" });
+  });
+  teams.forEach((num, i) => {
+    if (num == null) return;
+    $(`slot-${i}`).value = num;
+    commitSlot(i, String(num));
   });
   show("view-alliance");
   window.scrollTo(0, 0);
