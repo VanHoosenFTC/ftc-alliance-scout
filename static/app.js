@@ -1,5 +1,6 @@
 // ftc-alliance-scout front end
 const STORAGE_KEY = "ftcScout.team";
+const SEASON_KEY = "ftcScout.season";
 
 const $ = (id) => document.getElementById(id);
 const views = ["view-select", "view-home", "view-alliance", "view-loading", "view-error"];
@@ -26,6 +27,12 @@ async function api(path) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
+}
+
+// A team API path for the season picked in the header; no season when /api/config failed.
+function teamPath(path) {
+  const season = $("season-select").value;
+  return season ? `${path}?season=${season}` : path;
 }
 
 function fmtRecord(r) {
@@ -188,7 +195,7 @@ $("team-form").addEventListener("submit", async (e) => {
   btn.disabled = true;
   $("select-error").hidden = true;
   try {
-    await api(`/api/team/${num}`); // validates the team exists this season
+    await api(teamPath(`/api/team/${num}`)); // validates the team exists in the selected season
     localStorage.setItem(STORAGE_KEY, String(num));
     loadHome(num);
   } catch (err) {
@@ -203,7 +210,10 @@ $("change-team").addEventListener("click", showSelect);
 $("nav-team").addEventListener("click", () => {
   const saved = parseInt(localStorage.getItem(STORAGE_KEY), 10);
   if (!saved) return showSelect();
-  if (lastSummary && lastSummary.team.number === saved) return show("view-home");
+  const season = $("season-select").value;
+  if (lastSummary && lastSummary.team.number === saved && (!season || lastSummary.season === Number(season))) {
+    return show("view-home");
+  }
   loadHome(saved);
 });
 $("nav-alliance").addEventListener("click", () => openAlliance(null));
@@ -211,15 +221,22 @@ $("retry").addEventListener("click", () => lastAction && lastAction());
 
 // ------------------------------------------------------------------ team home
 
+let homeNum = null; // the team loadHome last loaded; homeToken drops a late response after a reload
+let homeToken = 0;
+
 async function loadHome(num) {
   lastAction = () => loadHome(num);
+  homeNum = num;
+  const token = ++homeToken;
   show("view-loading");
   $("loading-text").textContent = `Loading team ${num}…`;
   try {
-    const data = await api(`/api/team/${num}/summary`);
+    const data = await api(teamPath(`/api/team/${num}/summary`));
+    if (token !== homeToken) return;
     renderHome(data);
     show("view-home");
   } catch (err) {
+    if (token !== homeToken) return;
     $("error-text").textContent = err.message;
     show("view-error");
   }
@@ -485,11 +502,7 @@ $("alliance-back").addEventListener("click", () => show("view-home"));
 
 // With no event (from the nav) the builder opens empty and every slot uses season-latest OPRs.
 function openAlliance(ev, teams = []) {
-  allianceEvent = ev;
-  $("alliance-title").textContent = ev ? ev.name : "Alliance builder";
-  $("alliance-dates").textContent = ev ? fmtDates(ev.dateStart, ev.dateEnd) : "";
-  $("alliance-dates").hidden = !ev;
-  $("alliance-back").hidden = !ev;
+  setAllianceEvent(ev);
   slots.forEach((_, i) => {
     $(`slot-${i}`).value = "";
     setSlot(i, { status: "empty" });
@@ -501,6 +514,14 @@ function openAlliance(ev, teams = []) {
   });
   show("view-alliance");
   window.scrollTo(0, 0);
+}
+
+function setAllianceEvent(ev) {
+  allianceEvent = ev;
+  $("alliance-title").textContent = ev ? ev.name : "Alliance builder";
+  $("alliance-dates").textContent = ev ? fmtDates(ev.dateStart, ev.dateEnd) : "";
+  $("alliance-dates").hidden = !ev;
+  $("alliance-back").hidden = !ev;
 }
 
 function setSlot(i, state) {
@@ -531,7 +552,7 @@ async function loadSlot(i, num, tried) {
   setSlot(i, { status: "loading", num });
   const token = slots[i].token;
   try {
-    const d = await api(`/api/team/${num}/summary`);
+    const d = await api(teamPath(`/api/team/${num}/summary`));
     if (slots[i].token !== token) return;
     const here = allianceEvent && d.events.find((x) => x.code === allianceEvent.code && typeof x.opr === "number");
     const latest = typeof d.stats.latestOpr === "number" ? d.stats.latestOpr : null;
@@ -790,13 +811,36 @@ slots.forEach((_, i) => {
   });
 });
 
+// ------------------------------------------------------------------ season picker
+
+// Reloads the current view for the new season: the team page (or its loading or error view), each
+// filled alliance slot (dropping the event, so slots use season-latest OPRs), or nothing on team selection.
+$("season-select").addEventListener("change", () => {
+  localStorage.setItem(SEASON_KEY, $("season-select").value);
+  if (!$("view-select").hidden) {
+    $("select-error").hidden = true;
+  } else if (!$("view-alliance").hidden) {
+    setAllianceEvent(null);
+    slots.forEach((s, i) => {
+      if (s.status === "ready" || s.status === "loading") loadSlot(i, s.num, String(s.num));
+      else if (s.status === "error" && /^\d+$/.test(s.tried ?? "")) loadSlot(i, parseInt(s.tried, 10), s.tried);
+    });
+  } else if (homeNum) {
+    loadHome(homeNum);
+  }
+});
+
 // ------------------------------------------------------------------ boot
 
 (async function init() {
   try {
     const cfg = await api("/api/config");
-    $("season-tag").textContent = `${cfg.season}–${String(cfg.season + 1).slice(2)}`;
-  } catch { /* non-fatal */ }
+    const select = $("season-select");
+    select.innerHTML = cfg.seasons.map((y) => `<option value="${y}">${y}–${String(y + 1).slice(2)}</option>`).join("");
+    const stored = parseInt(localStorage.getItem(SEASON_KEY), 10);
+    select.value = String(cfg.seasons.includes(stored) ? stored : cfg.season);
+    select.hidden = false;
+  } catch { /* non-fatal: the select stays empty and hidden, and team requests send no season */ }
   const saved = parseInt(localStorage.getItem(STORAGE_KEY), 10);
   if (saved) loadHome(saved);
   else showSelect();
