@@ -2,7 +2,7 @@
 const STORAGE_KEY = "ftcScout.team";
 
 const $ = (id) => document.getElementById(id);
-const views = ["view-select", "view-home", "view-loading", "view-error"];
+const views = ["view-select", "view-home", "view-alliance", "view-loading", "view-error"];
 let lastAction = null;
 
 function show(view) {
@@ -243,6 +243,7 @@ function eventCard(ev) {
       <div>
         <div class="event-name">${esc(ev.name)}${pills}</div>
         <div class="event-meta">${esc(fmtDates(ev.dateStart, ev.dateEnd))}${where ? " · " + esc(where) : ""}${ev.type ? " · " + esc(ev.type) : ""}</div>
+        <button type="button" class="alliance-btn" data-code="${esc(ev.code)}">Alliance builder</button>
       </div>
       ${stats}
       ${details}
@@ -369,6 +370,133 @@ function renderHome(d) {
     ${eventList(past, "No events played yet this season.")}
   `;
 }
+
+// ------------------------------------------------------------------ alliance builder
+
+const SLOT_NAMES = ["Red team 1", "Red team 2", "Blue team 1", "Blue team 2"];
+let allianceEvent = null;
+// One state per slot: { status: "empty" | "loading" | "ready" | "error", num, team, opr, source, message }.
+// token changes on every slot change, so a late summary response is ignored.
+const slots = SLOT_NAMES.map(() => ({ status: "empty", token: 0 }));
+
+$("home-content").addEventListener("click", (e) => {
+  const btn = e.target.closest(".alliance-btn");
+  if (!btn || !lastSummary) return;
+  const ev = lastSummary.events.find((x) => x.code === btn.dataset.code);
+  if (ev) openAlliance(ev);
+});
+
+$("alliance-back").addEventListener("click", () => show("view-home"));
+
+function openAlliance(ev) {
+  allianceEvent = ev;
+  $("alliance-title").textContent = ev.name;
+  $("alliance-dates").textContent = fmtDates(ev.dateStart, ev.dateEnd);
+  slots.forEach((_, i) => {
+    $(`slot-${i}`).value = "";
+    setSlot(i, { status: "empty" });
+  });
+  show("view-alliance");
+  window.scrollTo(0, 0);
+}
+
+function setSlot(i, state) {
+  slots[i] = { ...state, token: slots[i].token + 1 };
+  renderSlot(i);
+  renderPrediction();
+}
+
+function commitSlot(i, value) {
+  const v = value.trim();
+  const cur = slots[i];
+  if (!v) return cur.status === "empty" || setSlot(i, { status: "empty" });
+  if (cur.status === "error" && cur.tried === v) return; // same failed entry, e.g. Enter then blur
+  if (!/^\d+$/.test(v)) {
+    return setSlot(i, { status: "error", tried: v, message: "Enter a team number or choose a team from the list." });
+  }
+  const num = parseInt(v, 10);
+  if (cur.num === num && (cur.status === "loading" || cur.status === "ready")) return;
+  const other = slots.findIndex((s, j) => j !== i && s.num === num && (s.status === "loading" || s.status === "ready"));
+  if (other >= 0) {
+    return setSlot(i, { status: "error", message: `Team ${num} is already picked as ${SLOT_NAMES[other]}.` });
+  }
+  loadSlot(i, num, v);
+}
+
+async function loadSlot(i, num, tried) {
+  setSlot(i, { status: "loading", num });
+  const token = slots[i].token;
+  try {
+    const d = await api(`/api/team/${num}/summary`);
+    if (slots[i].token !== token) return;
+    const here = d.events.find((x) => x.code === allianceEvent.code && typeof x.opr === "number");
+    const latest = typeof d.stats.latestOpr === "number" ? d.stats.latestOpr : null;
+    setSlot(i, {
+      status: "ready", num, team: d.team,
+      opr: here ? here.opr : latest,
+      source: here ? "at this event" : latest != null ? "season latest" : null,
+    });
+  } catch (err) {
+    if (slots[i].token !== token) return;
+    setSlot(i, { status: "error", tried, message: err.message });
+  }
+}
+
+function renderSlot(i) {
+  const s = slots[i];
+  const info = document.querySelector(`.slot[data-slot="${i}"] .slot-info`);
+  info.className = `slot-info is-${s.status}`;
+  if (s.status === "loading") {
+    info.innerHTML = `<span class="muted">Loading team ${esc(s.num)}…</span>`;
+  } else if (s.status === "error") {
+    info.innerHTML = `<span class="error">${esc(s.message)}</span>`;
+  } else if (s.status === "ready") {
+    info.innerHTML = `
+      <div><b>${esc(s.team.number)}</b> ${esc(s.team.name || "")}</div>
+      <div>${s.opr != null ? `OPR <b>${fmtNum(s.opr)}</b> <span class="muted">${s.source}</span>` : '<span class="muted">no OPR yet</span>'}</div>`;
+  } else {
+    info.innerHTML = "";
+  }
+}
+
+function renderPrediction() {
+  const missing = slots.map((s, i) => {
+    if (s.status === "loading") return `${SLOT_NAMES[i]} is loading`;
+    if (s.status === "ready" && s.opr == null) return `team ${esc(s.num)} (${SLOT_NAMES[i]}) has no OPR yet`;
+    if (s.status !== "ready") return `${SLOT_NAMES[i]} is empty`;
+    return null;
+  }).filter(Boolean);
+  const out = $("alliance-prediction");
+  if (missing.length) {
+    out.innerHTML = `<div class="muted">No prediction yet. Waiting on: ${missing.join("; ")}.</div>`;
+    return;
+  }
+  // Sums the OPRs as shown (one decimal), so the scores add up on screen.
+  const sum = (a, b) => fmtNum(Number(fmtNum(a.opr)) + Number(fmtNum(b.opr)));
+  const red = sum(slots[0], slots[1]), blue = sum(slots[2], slots[3]);
+  const margin = fmtNum(Math.abs(Number(red) - Number(blue)));
+  const verdict = red === blue
+    ? "Predicted tie"
+    : `<span class="${Number(red) > Number(blue) ? "red" : "blue"}">${Number(red) > Number(blue) ? "Red" : "Blue"}</span> wins by ${margin}`;
+  out.innerHTML = `
+    <div class="prediction-scores">
+      <div class="score red"><div class="k">Red predicted</div><div class="v">${red}</div></div>
+      <div class="score blue"><div class="k">Blue predicted</div><div class="v">${blue}</div></div>
+    </div>
+    <div class="prediction-verdict">${verdict}</div>`;
+}
+
+slots.forEach((_, i) => {
+  const input = $(`slot-${i}`);
+  attachTeamPicker(input, { onSelect: (num) => commitSlot(i, String(num)) });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.defaultPrevented) commitSlot(i, input.value);
+  });
+  input.addEventListener("blur", () => commitSlot(i, input.value));
+  input.addEventListener("input", () => {
+    if (!input.value.trim() && slots[i].status !== "empty") setSlot(i, { status: "empty" });
+  });
+});
 
 // ------------------------------------------------------------------ boot
 
