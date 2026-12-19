@@ -242,7 +242,20 @@ function eventCard(ev) {
       </div>`;
   }
   let details = "";
-  if (ev.status === "completed" || ev.status === "live") {
+  if (ev.status === "live") {
+    // Live: open, with the scored matches and the team's unplayed qual matches in two groups
+    const matches = ev.matches || [], upcoming = ev.upcomingMatches || [];
+    details = `
+      <details class="event-matches" open>
+        <summary>Matches (${matches.length + upcoming.length})</summary>
+        <div class="match-group-title">Completed (${matches.length})</div>
+        ${matches.length ? `<div class="match-list">${matches.map((m, i) => matchRow(m, ev.code, i)).join("")}</div>`
+          : '<div class="muted match-empty">No scored matches for this team at this event.</div>'}
+        <div class="match-group-title">Upcoming (${upcoming.length})</div>
+        ${upcoming.length ? `<div class="match-list">${upcoming.map((m, i) => upcomingRow(m, ev.code, i)).join("")}</div>`
+          : '<div class="muted match-empty">No upcoming qualification matches scheduled for this team.</div>'}
+      </details>`;
+  } else if (ev.status === "completed") {
     const matches = ev.matches || [];
     details = `
       <details class="event-matches">
@@ -275,6 +288,26 @@ function matchRow(m, code, index) {
       </span>
       <span class="match-score">${m.alliance === "red" ? `<b>${red}</b>` : red}-${m.alliance === "blue" ? `<b>${blue}</b>` : blue}</span>
       <span class="match-result ${result}">${esc(m.result)}</span>
+    </button>`;
+}
+
+// An unplayed match: the predicted score (alliance OPR sums) in place of the score, and no result.
+function upcomingRow(m, code, index) {
+  const teams = (list) => (list && list.length ? list.map(esc).join(", ") : "—");
+  let score = "—";
+  if (m.predictedRed != null && m.predictedBlue != null) {
+    const red = esc(fmtNum(m.predictedRed)), blue = esc(fmtNum(m.predictedBlue));
+    score = `<span class="muted">pred.</span> ${m.alliance === "red" ? `<b>${red}</b>` : red}-${m.alliance === "blue" ? `<b>${blue}</b>` : blue}`;
+  }
+  return `
+    <button type="button" class="match ${m.alliance === "blue" ? "blue" : "red"}" data-code="${esc(code)}" data-list="upcoming" data-match="${index}" title="Predicted score from OPRs at this event. Open in alliance builder">
+      <span class="match-name">${esc(m.name)} <span class="muted">${esc(m.level)}</span></span>
+      <span class="match-teams">
+        <span class="alliance-label">${m.alliance === "blue" ? "Blue" : "Red"}</span>
+        with ${teams(m.partners)} <span class="muted">vs</span> ${teams(m.opponents)}
+      </span>
+      <span class="match-score">${score}</span>
+      <span class="match-result"></span>
     </button>`;
 }
 
@@ -378,7 +411,8 @@ function renderHome(d) {
   lastSummary = d;
   const t = d.team, s = d.stats;
   const loc = [t.city, t.stateProv, t.country].filter(Boolean).join(", ");
-  const past = d.events.filter((e) => e.status !== "upcoming").reverse(); // most recent first
+  const live = d.events.filter((e) => e.status === "live");
+  const past = d.events.filter((e) => e.status === "completed").reverse(); // most recent first
   const future = d.events.filter((e) => e.status === "upcoming");
 
   $("home-content").innerHTML = `
@@ -399,7 +433,10 @@ function renderHome(d) {
 
     <h2 class="section-title">OPR by event</h2>
     <div id="opr-chart-slot">${oprChart(d.events, t.number)}</div>
-
+${live.length ? `
+    <h2 class="section-title">Live events <span class="count">${live.length}</span></h2>
+    ${eventList(live, "")}
+` : ""}
     <h2 class="section-title">Upcoming events <span class="count">${future.length}</span></h2>
     ${eventList(future, "No upcoming events registered.")}
 
@@ -422,7 +459,8 @@ $("home-content").addEventListener("click", (e) => {
   if (!btn || !lastSummary) return;
   const ev = lastSummary.events.find((x) => x.code === btn.dataset.code);
   if (!ev) return;
-  const m = (ev.matches || [])[Number(btn.dataset.match)];
+  const list = btn.dataset.list === "upcoming" ? ev.upcomingMatches : ev.matches;
+  const m = (list || [])[Number(btn.dataset.match)];
   if (m) openAlliance(ev, matchTeams(m));
 });
 

@@ -142,6 +142,7 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .match-result.loss { color: var(--red-text); }
 .match-result.tie { color: var(--muted); }
 .match-empty { font-size: 13px; margin-top: 8px; }
+.match-group-title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); margin-top: 10px; }
 .opr-chart {
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 12px 8px;
