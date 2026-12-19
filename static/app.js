@@ -400,7 +400,8 @@ function renderHome(d) {
 
 const SLOT_NAMES = ["Red team 1", "Red team 2", "Blue team 1", "Blue team 2"];
 let allianceEvent = null;
-// One state per slot: { status: "empty" | "loading" | "ready" | "error", num, team, opr, source, message }.
+// One state per slot: { status: "empty" | "loading" | "ready" | "error", num, team, opr, autoOpr, teleopOpr,
+// source, message }.
 // token changes on every slot change, so a late summary response is ignored.
 const slots = SLOT_NAMES.map(() => ({ status: "empty", token: 0 }));
 
@@ -445,6 +446,7 @@ function setSlot(i, state) {
   slots[i] = { ...state, token: slots[i].token + 1 };
   renderSlot(i);
   renderPrediction();
+  ALLIANCES.forEach(renderAlliance);
 }
 
 function commitSlot(i, value) {
@@ -472,9 +474,12 @@ async function loadSlot(i, num, tried) {
     if (slots[i].token !== token) return;
     const here = d.events.find((x) => x.code === allianceEvent.code && typeof x.opr === "number");
     const latest = typeof d.stats.latestOpr === "number" ? d.stats.latestOpr : null;
+    const numOrNull = (x) => (typeof x === "number" ? x : null);
     setSlot(i, {
       status: "ready", num, team: d.team,
       opr: here ? here.opr : latest,
+      autoOpr: numOrNull(here ? here.autoOpr : d.stats.latestAutoOpr),
+      teleopOpr: numOrNull(here ? here.teleopOpr : d.stats.latestTeleopOpr),
       source: here ? "at this event" : latest != null ? "season latest" : null,
     });
   } catch (err) {
@@ -494,7 +499,9 @@ function renderSlot(i) {
   } else if (s.status === "ready") {
     info.innerHTML = `
       <div><b>${esc(s.team.number)}</b> ${esc(s.team.name || "")}</div>
-      <div>${s.opr != null ? `OPR <b>${fmtNum(s.opr)}</b> <span class="muted">${s.source}</span>` : '<span class="muted">no OPR yet</span>'}</div>`;
+      <div>${s.opr != null ? `OPR <b>${fmtNum(s.opr)}</b>` : '<span class="muted">no OPR yet</span>'}
+        · Auto <b>${fmtNum(s.autoOpr)}</b> · Teleop <b>${fmtNum(s.teleopOpr)}</b>
+        ${s.source ? `<span class="muted">${s.source}</span>` : ""}</div>`;
   } else {
     info.innerHTML = "";
   }
@@ -525,6 +532,108 @@ function renderPrediction() {
       <div class="score blue"><div class="k">Blue predicted</div><div class="v">${blue}</div></div>
     </div>
     <div class="prediction-verdict">${verdict}</div>`;
+}
+
+// Alliance panels: sums and strategy notes, from the OPRs as shown (one decimal).
+const ALLIANCES = [{ color: "red", name: "Red", slots: [0, 1] }, { color: "blue", name: "Blue", slots: [2, 3] }];
+const PHASES = [
+  { key: "opr", label: "OPR", missing: "no OPR" },
+  { key: "autoOpr", label: "Auto", missing: "no auto OPR" },
+  { key: "teleopOpr", label: "Teleop", missing: "no teleop OPR" },
+];
+const shown = (x) => Number(fmtNum(x));
+const pct = (part, whole) => Math.round((part / whole) * 100);
+
+// Sum of a phase over an alliance's ready slots; teams without the value are listed in `left`.
+function allianceSum(a, key) {
+  const ready = a.slots.map((i) => slots[i]).filter((s) => s.status === "ready");
+  const have = ready.filter((s) => s[key] != null);
+  return {
+    sum: have.length ? shown(have.reduce((t, s) => t + shown(s[key]), 0)) : null,
+    left: ready.filter((s) => s[key] == null).map((s) => s.num),
+  };
+}
+
+function renderAlliance(a) {
+  const totals = document.querySelector(`[data-totals="${a.color}"]`);
+  const ready = a.slots.some((i) => slots[i].status === "ready");
+  if (!ready) {
+    totals.innerHTML = "";
+  } else {
+    const cols = PHASES.map((p) => ({ ...p, ...allianceSum(a, p.key) }));
+    const leftOut = cols.flatMap((c) => c.left.map((n) => `${c.label} leaves out team ${esc(n)} (${c.missing})`));
+    totals.innerHTML = `
+      <div class="totals-row">${cols.map((c) => `<div class="total"><div class="k">${c.label}</div><div class="v">${fmtNum(c.sum)}</div></div>`).join("")}</div>
+      ${leftOut.map((t) => `<div class="muted totals-note">${t}</div>`).join("")}`;
+  }
+  const notes = document.querySelector(`[data-notes="${a.color}"]`);
+  if (!a.slots.every((i) => slots[i].status === "ready")) {
+    notes.innerHTML = '<p class="muted">Strategy notes appear once both teams are loaded.</p>';
+    return;
+  }
+  const list = strategyNotes(a, ALLIANCES.find((o) => o !== a));
+  notes.innerHTML = list.length
+    ? `<ul class="notes">${list.map((n) => `<li>${n}</li>`).join("")}</ul>`
+    : '<p class="muted">No notes: the numbers they need are missing.</p>';
+}
+
+// Fixed comparison rules; a note is left out unless every number it quotes exists.
+function strategyNotes(a, other) {
+  const [A, B] = a.slots.map((i) => slots[i]);
+  const team = (s) => `team ${esc(s.num)}`;
+  const Team = (s) => `Team ${esc(s.num)}`;
+  const notes = [];
+
+  const all = [...a.slots, ...other.slots].map((i) => slots[i]);
+  for (const p of PHASES.slice(1)) {
+    const phase = p.label.toLowerCase();
+    if (!all.every((s) => s.status === "ready" && s[p.key] != null)) continue;
+    const mine = allianceSum(a, p.key).sum, theirs = allianceSum(other, p.key).sum;
+    if (fmtNum(mine) === fmtNum(theirs)) {
+      notes.push(`Even in ${phase} with ${other.name}: ${fmtNum(mine)} each`);
+    } else {
+      const diff = mine - theirs;
+      notes.push(`${diff > 0 ? "Stronger" : "Weaker"} in ${phase} than ${other.name}: ${fmtNum(mine)} vs ${fmtNum(theirs)} (${diff > 0 ? "+" : "-"}${fmtNum(Math.abs(diff))})`);
+    }
+  }
+
+  if (A.opr != null && B.opr != null && shown(A.opr) > 0 && shown(B.opr) > 0) {
+    const total = shown(A.opr) + shown(B.opr);
+    const [top, low] = shown(A.opr) >= shown(B.opr) ? [A, B] : [B, A];
+    const topShare = pct(shown(top.opr), total);
+    if (topShare >= 65) {
+      notes.push(`${Team(top)} carries most of the alliance: ${topShare}% of its OPR (${fmtNum(top.opr)} of ${fmtNum(total)})`);
+    } else {
+      notes.push(`${Team(A)} and ${team(B)} share the load: ${pct(shown(A.opr), total)}% (${fmtNum(A.opr)}) and ${pct(shown(B.opr), total)}% (${fmtNum(B.opr)}) of the alliance's OPR`);
+    }
+  }
+
+  for (const p of PHASES.slice(1)) {
+    const phase = p.label.toLowerCase();
+    if (A[p.key] == null || B[p.key] == null) continue;
+    if (fmtNum(A[p.key]) === fmtNum(B[p.key])) {
+      notes.push(`${Team(A)} and ${team(B)} are even in ${phase}: ${phase} OPR ${fmtNum(A[p.key])} each`);
+    } else {
+      const [lead, next] = shown(A[p.key]) > shown(B[p.key]) ? [A, B] : [B, A];
+      notes.push(`${Team(lead)} should take the ${phase} lead: ${phase} OPR ${fmtNum(lead[p.key])} vs ${fmtNum(next[p.key])} for ${team(next)}`);
+    }
+  }
+
+  const autoShare = (s) => {
+    if (s.autoOpr == null || s.teleopOpr == null) return null;
+    const total = shown(s.autoOpr) + shown(s.teleopOpr);
+    return total > 0 ? pct(shown(s.autoOpr), total) : null;
+  };
+  const [sa, sb] = [autoShare(A), autoShare(B)];
+  if (sa != null && sb != null) {
+    if (sa === sb) {
+      notes.push(`${Team(A)} and ${team(B)} have a similar split: ${sa}% of auto + teleop OPR from auto each`);
+    } else {
+      const [more, less] = sa > sb ? [[A, sa], [B, sb]] : [[B, sb], [A, sa]];
+      notes.push(`${Team(more[0])} leans more on auto than ${team(less[0])}: ${more[1]}% vs ${less[1]}% of auto + teleop OPR`);
+    }
+  }
+  return notes;
 }
 
 slots.forEach((_, i) => {
