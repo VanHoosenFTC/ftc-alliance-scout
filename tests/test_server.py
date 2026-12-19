@@ -418,6 +418,14 @@ class HandlerTests(Credentials):
         self.assertIn("text/html", ctype)
         self.assertIn("<!DOCTYPE html>", body)
 
+    def test_index_has_ftc_api_footer(self):
+        status, _, body = self.get("/")
+        self.assertEqual(status, 200)
+        self.assertEqual(body.count("<footer"), 1)
+        self.assertIn('href="https://ftc-events.firstinspires.org/', body)
+        self.assertIn('rel="noopener noreferrer"', body)
+        self.assertLess(body.index("</main>"), body.index("<footer"))
+
 
 class MainTests(unittest.TestCase):
     def test_main_warns_without_credentials_and_serves(self):
