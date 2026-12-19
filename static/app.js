@@ -305,13 +305,13 @@ function oprChart(events, teamNumber) {
   // 960px with 16px padding), so the 12px labels stay 12px on a phone.
   const W = Math.max(280, Math.min(960, window.innerWidth) - 50);
   const inset = 32; // keeps the first and last labels clear of the axis and edge
-  const left = 44, right = 16, top = 12;
+  const left = 44, right = 16, top = 28; // top leaves room for the highest value label
   // Tilt the code labels when they would overlap side by side, and stand them
   // upright when even tilted ones would.
   const labelW = Math.max(...pts.map((e) => String(e.code ?? "").length)) * 8 + 8;
   const gap = pts.length > 1 ? (W - left - right - 2 * inset) / (pts.length - 1) : W;
   const tilt = labelW > gap ? (gap * Math.sin(Math.PI * 40 / 180) >= 14 ? 40 : 90) : 0;
-  const bottom = tilt ? Math.round(labelW * Math.sin(Math.PI * tilt / 180)) + 16 : 32, H = 188 + bottom;
+  const bottom = tilt ? Math.round(labelW * Math.sin(Math.PI * tilt / 180)) + 16 : 32, H = 204 + bottom;
   const plotW = W - left - right, plotH = H - top - bottom;
   const x = (i) => left + (pts.length === 1 ? plotW / 2 : inset + (i * (plotW - 2 * inset)) / (pts.length - 1));
   const y = (v) => top + ((hi - v) / (hi - lo)) * plotH;
@@ -328,11 +328,25 @@ function oprChart(events, teamNumber) {
       ${tilt
         ? `<text class="opr-label" x="${r(x(i))}" y="${H - bottom + 18}" text-anchor="end" transform="rotate(-${tilt} ${r(x(i))} ${H - bottom + 18})">${esc(e.code)}</text>`
         : `<text class="opr-label" x="${r(x(i))}" y="${H - 8}" text-anchor="middle">${esc(e.code)}</text>`}`).join("");
+  // Value labels go above each point, below a valley, and alternate when
+  // crowded; either way they flip back inside the plot when they would leave it.
+  const valueW = Math.max(...pts.map((e) => fmtNum(e.opr).length)) * 8;
+  const crowded = pts.length > 1 && gap < valueW + 4;
+  const values = pts.map((e, i) => {
+    const cy = y(e.opr);
+    let below = crowded
+      ? i % 2 === 1
+      : i > 0 && i < pts.length - 1 && e.opr < pts[i - 1].opr && e.opr < pts[i + 1].opr;
+    if (!below && cy - 10 - 13 < 0) below = true;
+    if (below && cy + 20 > H - bottom) below = false;
+    return `
+      <text class="opr-value" x="${r(x(i))}" y="${r(below ? cy + 20 : cy - 10)}" text-anchor="middle">${fmtNum(e.opr)}</text>`;
+  }).join("");
 
   return `
     <div class="opr-chart">
       <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="OPR by event for team ${esc(teamNumber)}">
-        ${grid}${line}${marks}
+        ${grid}${line}${marks}${values}
       </svg>
     </div>`;
 }
