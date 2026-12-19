@@ -1,8 +1,6 @@
-// Shared Vitest setup: in-memory Cache API, a fetch that fails on any unstubbed upstream call,
-// and a clean team-list cache before each test.
+// Shared Vitest setup: in-memory Cache API and a fetch that fails on any unstubbed upstream call.
 
 import { afterEach, beforeEach, expect, vi } from "vitest";
-import { resetTeamLists } from "../src/teams.js";
 
 export class FakeCache {
   constructor() {
@@ -23,7 +21,6 @@ export class FakeCache {
 let unstubbed;
 
 beforeEach(() => {
-  resetTeamLists();
   unstubbed = [];
   vi.stubGlobal("caches", { default: new FakeCache() });
   vi.stubGlobal("fetch", vi.fn(async (url) => {

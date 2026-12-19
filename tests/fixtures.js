@@ -98,3 +98,29 @@ export function serveUpstream(fake) {
   vi.stubGlobal("fetch", fetch);
   return fetch;
 }
+
+/** A Map-backed Workers KV namespace: get(key, "json"), put and delete, with every write recorded. */
+export class FakeKV {
+  constructor(entries = {}) {
+    this.store = new Map(Object.entries(entries)); // key → stored string
+    this.reads = []; // keys read, in order
+    this.writes = []; // ["put", key, value] or ["delete", key], in order
+  }
+
+  async get(key, type) {
+    this.reads.push(key);
+    const value = this.store.get(key);
+    if (value === undefined) return null;
+    return type === "json" ? JSON.parse(value) : value;
+  }
+
+  async put(key, value) {
+    this.writes.push(["put", key, value]);
+    this.store.set(key, value);
+  }
+
+  async delete(key) {
+    this.writes.push(["delete", key]);
+    this.store.delete(key);
+  }
+}

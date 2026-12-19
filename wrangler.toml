@@ -9,12 +9,14 @@ routes = [
   { pattern = "www.ftcalliancescout.com", custom_domain = true },
 ]
 
-# static/ is served by Workers assets; only /api/* reaches the Worker
+# static/ is served by Workers assets; only /api/* reaches the Worker.
+# /__scheduled is listed so `wrangler dev --test-scheduled` can fire the cron handler; the deployed
+# Worker has no such route and serves the app's index.html for it, as for any other unknown path.
 [assets]
 directory = "./static"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api/*", "/__scheduled"]
 
 # FTC_API_USERNAME and FTC_API_TOKEN are secrets: `wrangler secret put`, or .dev.vars locally
 [vars]
@@ -22,6 +24,17 @@ FTC_SEASON = "2026" # 2026 = BIOBUZZ (2026-2027)
 CACHE_TTL = "120"
 CACHE_TTL_FINAL = "86400" # matches and rankings of events that ended before today
 
-# Workers Logs: the one JSON log line per /api/* request
+# The season's team list, written by the scheduled walk and read by /api/teams/search.
+# Create the namespace once with `npx wrangler kv namespace create TEAM_LIST` and paste the id it
+# prints here, replacing the placeholder.
+[[kv_namespaces]]
+binding = "TEAM_LIST"
+id = "REPLACE_WITH_KV_NAMESPACE_ID" # placeholder: not a real namespace id
+
+# Every 10 minutes: walk up to 40 pages of the season's team list into TEAM_LIST
+[triggers]
+crons = ["*/10 * * * *"]
+
+# Workers Logs: the one JSON log line per /api/* request and per scheduled run
 [observability]
 enabled = true

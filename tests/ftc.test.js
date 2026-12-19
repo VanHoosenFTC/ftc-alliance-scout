@@ -246,6 +246,23 @@ describe("Cache API", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("cache: false skips both cache.match and cache.put, so every call fetches", async () => {
+    const fetch = respond(Response.json({ n: 1 }), Response.json({ n: 2 }), Response.json({ n: 3 }));
+    const match = vi.spyOn(caches.default, "match");
+    const put = vi.spyOn(caches.default, "put");
+    const calls = [];
+    const ftcGet = createClient(ENV, { waitUntil: vi.fn() }, calls);
+    expect((await ftcGet("2026/teams", { page: 1 }, { cache: false })).n).toBe(1);
+    expect((await ftcGet("2026/teams", { page: 1 }, { cache: false })).n).toBe(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(match).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    expect(calls.map((c) => [c.path, c.status])).toEqual([["2026/teams?page=1", 200], ["2026/teams?page=1", 200]]);
+    expect((await ftcGet("2026/teams", { page: 1 }, { cache: true })).n).toBe(3); // absent or other: cached
+    expect(match).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
   it("hands the cache write to ctx.waitUntil when there is a ctx", async () => {
     respond(Response.json({ n: 1 }));
     const pending = [];

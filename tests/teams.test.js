@@ -1,111 +1,171 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { API_BASE, ApiError, createClient } from "../src/ftc.js";
-import { TEAM_LIST_TTL, TEAM_SEARCH_LIMIT, resetTeamLists, searchTeams, teamList } from "../src/teams.js";
-import { pagedTeams, serveUpstream, team } from "./fixtures.js";
-
-const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key" };
+import { ApiError } from "../src/ftc.js";
+import {
+  TEAM_LIST_REFRESH, TEAM_PAGES_PER_RUN, TEAM_SEARCH_LIMIT, listKey, refreshTeamList, searchTeams, trimTeam,
+  walkKey,
+} from "../src/teams.js";
+import { FakeKV, pagedTeams, team } from "./fixtures.js";
 
 const noCalls = () => vi.fn(() => { throw new Error("no calls"); });
 
-describe("teamList", () => {
+/** A KV holding `teams` (API teams, trimmed as the walk stores them) as the complete list. */
+function storedList(teams, loadedAt = 1) {
+  return new FakeKV({ [listKey(2026)]: JSON.stringify({ loadedAt, teams: teams.map(trimTeam) }) });
+}
+
+describe("team list keys and constants", () => {
+  it("names the KV keys per season and stays under the subrequest limit", () => {
+    expect(listKey(2026)).toBe("teams:2026");
+    expect(walkKey(2026)).toBe("teams:2026:walk");
+    expect(TEAM_PAGES_PER_RUN).toBe(40);
+    expect(TEAM_LIST_REFRESH).toBe(21600);
+    expect(TEAM_SEARCH_LIMIT).toBe(10);
+  });
+});
+
+describe("trimTeam", () => {
+  it("keeps only the record fields, and nameFull only when it differs from name", () => {
+    expect(trimTeam(team(25819, "Buzz Bots", "Troy High Buzz Bots"))).toEqual({ number: 25819,
+      name: "Buzz Bots", city: "Troy", stateProv: "MI", country: "USA", nameFull: "Troy High Buzz Bots" });
+    expect(trimTeam(team(258, null, "Full Name Only"))).toEqual({ number: 258, name: "Full Name Only",
+      city: "Troy", stateProv: "MI", country: "USA" });
+    expect(trimTeam(team(1, "Same", "Same"))).not.toHaveProperty("nameFull");
+    expect(trimTeam(team(2, "Short", ""))).not.toHaveProperty("nameFull");
+    expect(trimTeam({ teamNumber: 99, website: "x" })).toEqual({ number: 99, name: null, city: null,
+      stateProv: null, country: null });
+    expect(trimTeam(team(3))).not.toHaveProperty("schoolName");
+  });
+});
+
+describe("refreshTeamList", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("merges every page", async () => {
-    const api = pagedTeams([[team(1)], [team(2), team(3)], [team(4)]], 3);
-    const teams = await teamList(api, 2026);
-    expect(teams.map((t) => t.teamNumber)).toEqual([1, 2, 3, 4]);
-    expect(api.mock.calls).toEqual([["2026/teams", { page: 1 }], ["2026/teams", { page: 2 }],
-      ["2026/teams", { page: 3 }]]);
+  it("one run walks every page with the Cache API off and writes the trimmed list", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(5000);
+    const api = pagedTeams([[team(1, "A")], [team(2, "B", "Bee Full"), team(3)], [team(4)]], 3);
+    const kv = new FakeKV();
+    expect(await refreshTeamList(api, kv, 2026)).toEqual({ status: "complete", pages: 3, nextPage: null,
+      pageTotal: 3, teams: 4, error: null });
+    expect(api.mock.calls).toEqual([1, 2, 3].map((page) => ["2026/teams", { page }, { cache: false }]));
+    const stored = await kv.get("teams:2026", "json");
+    expect(stored.loadedAt).toBe(5000);
+    expect(stored.teams.map((t) => t.number)).toEqual([1, 2, 3, 4]);
+    expect(stored.teams[1]).toEqual({ number: 2, name: "B", city: "Troy", stateProv: "MI", country: "USA",
+      nameFull: "Bee Full" });
+    expect(kv.store.get("teams:2026")).not.toContain("schoolName");
+    expect(kv.store.has("teams:2026:walk")).toBe(false);
+    expect(kv.writes.map(([op, key]) => [op, key])).toEqual([["put", "teams:2026"], ["delete", "teams:2026:walk"]]);
   });
 
   it("missing pageTotal is one page", async () => {
     const api = pagedTeams([[team(1)], [team(2)]]);
-    expect(await teamList(api, 2026)).toHaveLength(1);
+    const kv = new FakeKV();
+    expect((await refreshTeamList(api, kv, 2026)).teams).toBe(1);
     expect(api).toHaveBeenCalledTimes(1);
   });
 
-  it("stops on empty page", async () => {
+  it("stops on an empty page", async () => {
     const api = pagedTeams([[team(1)], [], [team(3)]], 3);
-    expect((await teamList(api, 2026)).map((t) => t.teamNumber)).toEqual([1]);
+    const kv = new FakeKV();
+    await refreshTeamList(api, kv, 2026);
     expect(api).toHaveBeenCalledTimes(2);
+    expect((await kv.get("teams:2026", "json")).teams.map((t) => t.number)).toEqual([1]);
   });
 
-  it("stops on a page without a teams list", async () => {
-    const api = vi.fn(async () => ({ pageTotal: 3 }));
-    expect(await teamList(api, 2026)).toEqual([]);
-    expect(api).toHaveBeenCalledTimes(1);
-  });
-
-  it("cached within ttl", async () => {
-    const api = pagedTeams([[team(1)], [team(2)]], 2);
-    const first = await teamList(api, 2026);
-    expect(await teamList(api, 2026)).toBe(first);
-    await searchTeams(api, 2026, "12");
+  it("stops on a page without a teams array", async () => {
+    const api = vi.fn(async (path, { page }) => (page === 1 ? { teams: [team(1)], pageTotal: 3 }
+      : { pageTotal: 3, teams: "nope" }));
+    const kv = new FakeKV();
+    expect((await refreshTeamList(api, kv, 2026)).status).toBe("complete");
     expect(api).toHaveBeenCalledTimes(2);
+    expect((await kv.get("teams:2026", "json")).teams).toHaveLength(1);
   });
 
-  it("is cached per season", async () => {
-    const api = pagedTeams([[team(1)]], 1);
-    await teamList(api, 2026);
-    await teamList(api, 2025);
-    expect(api.mock.calls.map(([path]) => path)).toEqual(["2026/teams", "2025/teams"]);
+  it("drops duplicate team numbers, keeping the first", async () => {
+    const api = pagedTeams([[team(1, "First"), team(2)], [team(1, "Moved"), team(3)]], 2);
+    const kv = new FakeKV();
+    expect((await refreshTeamList(api, kv, 2026)).teams).toBe(3);
+    const { teams } = await kv.get("teams:2026", "json");
+    expect(teams.map((t) => [t.number, t.name])).toEqual([[1, "First"], [2, null], [3, null]]);
   });
 
-  it("reloaded after ttl: reused at 3599 s, reloaded at 3600 s", async () => {
-    const api = pagedTeams([[team(1)]], 1);
-    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
-    await teamList(api, 2026);
-    clock.mockReturnValue(1_000_000 + 3599 * 1000);
-    await teamList(api, 2026);
-    expect(api).toHaveBeenCalledTimes(1);
-    clock.mockReturnValue(1_000_000 + TEAM_LIST_TTL * 1000);
-    await teamList(api, 2026);
-    expect(api).toHaveBeenCalledTimes(2);
+  it("an unfinished walk saves its cursor and teams and leaves the complete list alone", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1e12);
+    const pages = Array.from({ length: 45 }, (_, i) => [team(i + 1)]);
+    const api = pagedTeams(pages, 45);
+    const old = JSON.stringify({ loadedAt: 0, teams: [trimTeam(team(9999))] });
+    const kv = new FakeKV({ "teams:2026": old });
+    expect(await refreshTeamList(api, kv, 2026)).toEqual({ status: "partial", pages: 40, nextPage: 41,
+      pageTotal: 45, teams: 40, error: null });
+    const walk = await kv.get("teams:2026:walk", "json");
+    expect(walk).toMatchObject({ startedAt: 1e12, nextPage: 41, pageTotal: 45 });
+    expect(walk.teams).toHaveLength(40);
+    expect(walk.teams[0]).toEqual(trimTeam(team(1)));
+    expect(kv.store.get("teams:2026")).toBe(old);
+
+    expect((await refreshTeamList(api, kv, 2026)).status).toBe("complete");
+    expect(api.mock.calls.slice(40).map(([, params]) => params.page)).toEqual([41, 42, 43, 44, 45]);
+    expect((await kv.get("teams:2026", "json")).teams).toHaveLength(45);
   });
 
-  it("concurrent cold loads walk pages once", async () => {
-    let release;
-    const gate = new Promise((resolve) => { release = resolve; });
-    const ok = pagedTeams([[team(1)], [team(2)]], 2);
-    const fetch = serveUpstream(async (path, params) => {
-      if (params.page === 1) await gate; // page 1 resolves only after both callers have started
-      return ok(path, params);
-    });
-    const api = createClient(ENV);
-    const first = searchTeams(api, 2026, "team 1");
-    const second = teamList(api, 2026);
-    release();
-    const [searched, listed] = await Promise.all([first, second]);
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-      `${API_BASE}/2026/teams?page=1`, `${API_BASE}/2026/teams?page=2`]);
-    expect(searched).toEqual([]);
-    expect(listed.map((t) => t.teamNumber)).toEqual([1, 2]);
+  it("an FTC error writes nothing and reports the saved cursor", async () => {
+    const walk = JSON.stringify({ startedAt: 1, nextPage: 3, pageTotal: 9, teams: [trimTeam(team(1))] });
+    const kv = new FakeKV({ "teams:2026:walk": walk });
+    const api = vi.fn(async () => { throw new ApiError(500, "boom"); });
+    expect(await refreshTeamList(api, kv, 2026)).toEqual({ status: "error", pages: 1, nextPage: 3,
+      pageTotal: 9, teams: 1, error: 500 });
+    expect(kv.writes).toEqual([]);
+    const fresh = new FakeKV();
+    expect(await refreshTeamList(api, fresh, 2026)).toEqual({ status: "error", pages: 1, nextPage: 1,
+      pageTotal: null, teams: 0, error: 500 });
+    expect(fresh.writes).toEqual([]);
   });
 
-  it("failed page is not cached", async () => {
-    const ok = pagedTeams([[team(1)], [team(2)]], 2);
-    const calls = [];
-    const flaky = vi.fn(async (path, params) => {
-      calls.push(params.page);
-      if (calls.length === 2) throw new ApiError(500, "boom");
-      return ok(path, params);
-    });
-    const [a, b] = await Promise.allSettled([teamList(flaky, 2026), teamList(flaky, 2026)]);
-    expect(a.status).toBe("rejected");
-    expect(a.reason.status).toBe(500);
-    expect(b.reason).toBe(a.reason); // every waiter gets the same error
-    expect(await teamList(flaky, 2026)).toHaveLength(2);
-    expect(calls).toEqual([1, 2, 1, 2]);
+  it("an error that isn't an ApiError is rethrown", async () => {
+    const api = vi.fn(async () => { throw new TypeError("bad"); });
+    await expect(refreshTeamList(api, new FakeKV(), 2026)).rejects.toThrow("bad");
   });
 
-  it("team-list budget: stops after 50 pages and caches them", async () => {
-    const pages = Array.from({ length: 80 }, (_, i) => [team(i + 1)]);
-    const api = pagedTeams(pages, 80);
-    const teams = await teamList(api, 2026);
-    expect(api).toHaveBeenCalledTimes(50);
-    expect(teams.map((t) => t.teamNumber)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
-    expect(await teamList(api, 2026)).toBe(teams);
-    expect(api).toHaveBeenCalledTimes(50); // a warm list makes no calls
+  it("an empty result deletes the walk but never replaces the list", async () => {
+    const old = JSON.stringify({ loadedAt: 0, teams: [trimTeam(team(5))] });
+    const kv = new FakeKV({ "teams:2026": old });
+    expect(await refreshTeamList(pagedTeams([[]], 1), kv, 2026)).toMatchObject({ status: "complete", teams: 0 });
+    expect(kv.store.get("teams:2026")).toBe(old);
+    expect(kv.writes).toEqual([["delete", "teams:2026:walk"]]);
+  });
+
+  it("a fresh list does nothing; a stale one starts a new walk", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000 + (TEAM_LIST_REFRESH * 1000 - 1));
+    const kv = storedList([team(1), team(2)], 1_000_000);
+    const api = noCalls();
+    expect(await refreshTeamList(api, kv, 2026)).toEqual({ status: "fresh", pages: 0, nextPage: null,
+      pageTotal: null, teams: 2, error: null });
+    expect(api).not.toHaveBeenCalled();
+    expect(kv.writes).toEqual([]);
+
+    clock.mockReturnValue(1_000_000 + TEAM_LIST_REFRESH * 1000);
+    const walk = pagedTeams([[team(3)]], 1);
+    expect((await refreshTeamList(walk, kv, 2026)).status).toBe("complete");
+    expect(walk).toHaveBeenCalledTimes(1);
+    expect((await kv.get("teams:2026", "json")).teams.map((t) => t.number)).toEqual([3]);
+  });
+
+  it("a saved walk continues even when the list is fresh", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(10);
+    const kv = storedList([team(1)], 10);
+    await kv.put("teams:2026:walk", JSON.stringify({ startedAt: 1, nextPage: 2, pageTotal: 2,
+      teams: [trimTeam(team(7))] }));
+    const api = pagedTeams([[team(7)], [team(8)]], 2);
+    expect((await refreshTeamList(api, kv, 2026)).status).toBe("complete");
+    expect(api.mock.calls.map(([, params]) => params.page)).toEqual([2]);
+    expect((await kv.get("teams:2026", "json")).teams.map((t) => t.number)).toEqual([7, 8]);
+  });
+
+  it("a missing KV binding is a 503", async () => {
+    const err = await refreshTeamList(noCalls(), undefined, 2026).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(503);
+    expect(err.message).toContain("TEAM_LIST");
   });
 });
 
@@ -117,10 +177,7 @@ describe("searchTeams", () => {
     team(12580, "Gear Heads", "Rochester ROBOTICS Club"),
     team(3258, "Other"),
   ];
-  const search = (query, teams = TEAMS) => {
-    resetTeamLists(); // each search sees `teams` as the season's list
-    return searchTeams(pagedTeams([teams], 1), 2026, query);
-  };
+  const search = (query, teams = TEAMS) => searchTeams(storedList(teams), 2026, query);
   const numbers = (results) => results.map((r) => r.number);
 
   it("number prefix", async () => {
@@ -134,16 +191,17 @@ describe("searchTeams", () => {
     expect(numbers(await search("259", unsorted))).toEqual([259, 2590]);
   });
 
-  it("name match is case-insensitive on both names", async () => {
-    expect(numbers(await search("ROBO"))).toEqual([2581, 12580]); // nameShort, nameFull
-    expect(numbers(await search("troy high"))).toEqual([25819]);
+  it("name match is case-insensitive on name and nameFull", async () => {
+    expect(numbers(await search("ROBO"))).toEqual([2581, 12580]); // name, nameFull
+    expect(numbers(await search("troy high"))).toEqual([25819]); // matches only nameFull
     expect(numbers(await search("full name"))).toEqual([258]);
   });
 
-  it("result keys and name fallback", async () => {
+  it("results are exactly the five fields, never nameFull", async () => {
+    expect(await search("troy high")).toEqual([{ number: 25819, name: "Buzz Bots", city: "Troy",
+      stateProv: "MI", country: "USA" }]);
     expect(await search("full name")).toEqual([{ number: 258, name: "Full Name Only", city: "Troy",
       stateProv: "MI", country: "USA" }]);
-    expect((await search("buzz"))[0].name).toBe("Buzz Bots");
     expect(await search("99", [{ teamNumber: 99 }])).toEqual([{ number: 99, name: null, city: null,
       stateProv: null, country: null }]);
     expect(await search("ab", [{ nameFull: "Abc" }, { nameShort: "abd", teamNumber: 0 }]))
@@ -161,12 +219,30 @@ describe("searchTeams", () => {
     expect(numbers(results)).toEqual(Array.from({ length: 10 }, (_, i) => 101 + i));
   });
 
-  it("short and long queries skip api", async () => {
+  it("short and long queries don't read KV", async () => {
+    const kv = storedList(TEAMS);
     for (const q of ["", "   ", "a", " 2 ", "x".repeat(51)]) {
-      expect(await searchTeams(noCalls(), 2026, q)).toEqual([]);
+      expect(await searchTeams(kv, 2026, q)).toEqual([]);
     }
-    const api = pagedTeams([TEAMS], 1);
-    expect(await searchTeams(api, 2026, "x".repeat(50))).toEqual([]);
-    expect(api).toHaveBeenCalledTimes(1);
+    expect(kv.reads).toEqual([]);
+    expect(await searchTeams(undefined, 2026, "a")).toEqual([]); // no binding needed either
+    expect(await searchTeams(kv, 2026, "x".repeat(50))).toEqual([]);
+    expect(kv.reads).toEqual(["teams:2026"]);
+  });
+
+  it("reads only the complete list, never the walk", async () => {
+    const kv = new FakeKV({ "teams:2026:walk": JSON.stringify({ startedAt: 1, nextPage: 2, pageTotal: 2,
+      teams: [trimTeam(team(25819))] }) });
+    const err = await searchTeams(kv, 2026, "258").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(503);
+    expect(err.message).toContain("hasn't loaded yet");
+    expect(kv.reads).toEqual(["teams:2026"]);
+  });
+
+  it("a missing KV binding is a 503 naming TEAM_LIST", async () => {
+    const err = await searchTeams(undefined, 2026, "258").catch((e) => e);
+    expect(err.status).toBe(503);
+    expect(err.message).toContain("TEAM_LIST KV binding");
   });
 });

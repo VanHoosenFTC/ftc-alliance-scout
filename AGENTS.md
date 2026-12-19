@@ -11,19 +11,29 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   the FTC Events API with Basic auth kept server-side, and builds team
   summaries: record, OPR (least squares over qualification match scores) and
   past or upcoming events, with each past event's match results for the team.
-  `/api/teams/search` matches teams by number prefix or name against the
-  season's full, paged team list. `index.js` routes `/api/*`, `ftc.js` is
+  A scheduled handler loads the season's team list into Workers KV, and
+  `/api/teams/search` matches teams by number prefix or name against that stored
+  list. `index.js` routes `/api/*` and holds the `scheduled` handler, `ftc.js` is
   the API client (Basic auth from Worker secrets, responses cached with the Cache
   API for `CACHE_TTL`, or `CACHE_TTL_FINAL` for matches and rankings of ended
-  events), `summary.js` holds the analytics and summaries, and `teams.js` the
-  team list and search. `index.js` writes one JSON log line per `/api/*` request
-  (route, team, status, time and each FTC call), plus a `console.warn` for each
-  FTC 429, and never logs credentials. The team list is cached per isolate: in
-  memory for an hour, with single-flight loading, so it is best effort.
+  events; `opts.cache === false` skips the Cache API), `summary.js` holds the
+  analytics and summaries, and `teams.js` the team-list walk and search.
+  `index.js` writes one JSON log line per `/api/*` request (route, team, status,
+  time and each FTC call), plus a `console.warn` for each FTC 429, and one per
+  scheduled run (`task: "team-list"`); it never logs credentials.
+  The team-list walk: each cron run fetches up to `TEAM_PAGES_PER_RUN` (40) pages of
+  `{season}/teams`, saving its cursor and trimmed teams under the KV key
+  `teams:<season>:walk`, and writes the complete list to `teams:<season>` only after
+  the last page. A complete list younger than `TEAM_LIST_REFRESH` (6 hours) makes
+  the run do nothing. Search reads only `teams:<season>`, never calls the FTC API,
+  and returns 503 until the first walk finishes. There is no in-memory cache.
 - `wrangler.toml`: the Worker config. Workers static assets serve `static/` with a
-  single-page-app fallback; only `/api/*` runs the Worker first. `[vars]` holds
-  `FTC_SEASON`, `CACHE_TTL` and `CACHE_TTL_FINAL`; `[observability]` enables
-  Workers Logs.
+  single-page-app fallback; only `/api/*` (and `/__scheduled`, so
+  `--test-scheduled` can reach the cron handler) runs the Worker first. `[vars]` holds
+  `FTC_SEASON`, `CACHE_TTL` and `CACHE_TTL_FINAL`; `[[kv_namespaces]]` binds the
+  `TEAM_LIST` namespace (its id is a placeholder until a human creates the
+  namespace); `[triggers] crons` runs the team-list walk every 10 minutes;
+  `[observability]` enables Workers Logs.
 - `package.json`: dev tools only (`wrangler`, `vitest`, `@vitest/coverage-v8`),
   with `package-lock.json` committed.
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.
@@ -56,6 +66,11 @@ npx wrangler dev --port <port>
 
 It serves http://localhost:<port> (Wrangler's default is 8787).
 
+To run the scheduled team-list walk locally, add `--test-scheduled` and request
+`http://localhost:<port>/__scheduled`; each request is one cron run against the local
+KV in `.wrangler/`. Repeat until its log line shows `"status":"complete"`. Never add
+`--remote` in a factory job: it runs against production resources.
+
 ## Validation
 
 ```bash
@@ -73,9 +88,11 @@ To run the tests on their own: `npm test`.
 
 - Keep `src/` free of runtime npm dependencies: Workers and Web-standard APIs only.
   Dev tools go in `devDependencies`.
-- Stay within the Workers free plan: no paid bindings (Durable Objects, Queues,
-  D1, KV, R2 and the like), and at most 50 outbound API calls per request
-  (`MAX_OUTBOUND` in `src/ftc.js`).
+- Stay within the Workers free plan: Workers KV is allowed within its free-plan
+  limits (the `TEAM_LIST` namespace), but no paid bindings (Durable Objects, Queues,
+  D1, R2 and the like). Every invocation, request or scheduled run, makes at most 50
+  outbound calls (`MAX_OUTBOUND` in `src/ftc.js` for requests, `TEAM_PAGES_PER_RUN`
+  in `src/teams.js` for the scheduled walk).
 - The Worker reads credentials only from Worker secrets or `.dev.vars`, never from
   `wrangler.toml`.
 - Any string from the API that is rendered with `innerHTML` in `app.js` goes

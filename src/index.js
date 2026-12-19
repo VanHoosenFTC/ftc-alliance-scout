@@ -1,8 +1,9 @@
-// ftc-alliance-scout Worker: the /api/* routes; everything else is served from static/ by Workers assets.
+// ftc-alliance-scout Worker: the /api/* routes, plus the scheduled team-list walk into KV;
+// everything else is served from static/ by Workers assets.
 
 import { ApiError, config, createClient } from "./ftc.js";
 import { teamInfo, teamSummary } from "./summary.js";
-import { searchTeams } from "./teams.js";
+import { refreshTeamList, searchTeams } from "./teams.js";
 
 function json(status, payload) {
   return new Response(JSON.stringify(payload), {
@@ -36,16 +37,32 @@ async function handle(url, env, ctx, calls, route, team) {
   const season = param === null ? cfg.season : Number(param);
 
   if (route === "/api/config") return json(200, { season: cfg.season, configured: cfg.configured });
-  const api = createClient(env, ctx, calls);
   if (route === "/api/teams/search") {
-    return json(200, { teams: await searchTeams(api, cfg.season, url.searchParams.get("q") ?? "") });
+    return json(200, { teams: await searchTeams(env.TEAM_LIST, cfg.season, url.searchParams.get("q") ?? "") });
   }
+  const api = createClient(env, ctx, calls);
   if (route === "/api/team/:n") return json(200, await teamInfo(api, season, team));
   if (route === "/api/team/:n/summary") return json(200, await teamSummary(api, season, team));
   return json(404, { error: "Not found" });
 }
 
+/** One scheduled run of the team-list walk, with one JSON log line; it never throws. */
+async function runTeamList(env) {
+  const { season } = config(env);
+  let result;
+  try {
+    result = await refreshTeamList(createClient(env), env.TEAM_LIST, season);
+  } catch (e) {
+    result = { status: "error", pages: 0, nextPage: null, pageTotal: null, teams: 0, error: e.status ?? null };
+  }
+  console.log(JSON.stringify({ task: "team-list", season, ...result }));
+}
+
 export default {
+  scheduled(event, env, ctx) {
+    ctx.waitUntil(runTeamList(env));
+  },
+
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
