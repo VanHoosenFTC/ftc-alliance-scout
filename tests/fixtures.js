@@ -42,6 +42,13 @@ export const MATCHES = [
   match([], [], 0, 0), // empty alliances: no equations
 ];
 
+/** A schedule entry (no scores) for qual match `matchNumber`, like {season}/schedule/{code}. */
+export function scheduled(matchNumber, red, blue, { level = "QUALIFICATION", description } = {}) {
+  const { teams } = match(red, blue, null, null);
+  return { description: description === undefined ? `Qualification ${matchNumber}` : description,
+    tournamentLevel: level, matchNumber, startTime: "2026-12-18T10:00:00", field: "1", teams };
+}
+
 /** A score-details entry for qual match `matchNumber`: [auto, teleop] points per alliance. */
 export function matchScore(matchNumber, [redAuto, redTeleop], [blueAuto, blueTeleop]) {
   return {
@@ -54,7 +61,9 @@ export function matchScore(matchNumber, [redAuto, redTeleop], [blueAuto, blueTel
 }
 
 /** A fake ftcGet(path, params) answering like the FTC API for one team. */
-export function fakeApi({ rankings, rankingsError, scores, scoresError, teams, events, matches } = {}) {
+export function fakeApi({
+  rankings, rankingsError, scores, scoresError, schedule, scheduleError, teams, events, matches,
+} = {}) {
   return vi.fn(async (path) => {
     if (path.endsWith("/teams")) return { teams: teams ?? [{ teamNumber: 1, nameShort: "Bots" }] };
     if (path.endsWith("/events")) return { events: events ?? [EVENT_FUTURE, EVENT_PAST] };
@@ -71,6 +80,10 @@ export function fakeApi({ rankings, rankingsError, scores, scoresError, teams, e
     if (path.includes("/scores/")) {
       if (scoresError) throw scoresError;
       return { matchScores: scores ?? [] };
+    }
+    if (path.includes("/schedule/")) {
+      if (scheduleError) throw scheduleError;
+      return { schedule: schedule ?? [] };
     }
     throw new Error(`unexpected path ${path}`);
   });

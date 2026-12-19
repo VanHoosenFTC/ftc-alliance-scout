@@ -14,10 +14,18 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   Each event also holds `autoOpr`/`teleopOpr`, and `stats` holds
   `latestAutoOpr`/`latestTeleopOpr`, from the same least squares over the
   qualification score details (`{season}/scores/{code}/qual`,
-  `autoPoints`/`teleopPoints`, penalties excluded). Each event with stats costs
-  at most 9 subrequests (3 calls: matches, rankings, scores), and events are
-  planned in date-order batches against the client's remaining budget: 4 events
-  on a cold cache, up to 14 on a warm one. Later events get no stats.
+  `autoPoints`/`teleopPoints`, penalties excluded). A live event also calls
+  `{season}/schedule/{code}?tournamentLevel=qual&teamNumber=<n>` (short TTL) and
+  returns the team's scheduled qual matches with no score yet as
+  `upcomingMatches`, sorted by `matchNumber`, each with `predictedRed`/
+  `predictedBlue`: the alliance sums of the teams' OPRs at that event, or `null`
+  unless all four teams have one; every other event has `upcomingMatches: []`.
+  Each event with stats costs at most 9 subrequests when completed (3 calls:
+  matches, rankings, scores) and 12 when live (plus the schedule call). Live
+  events are planned first, then completed ones, each by date, in batches against
+  the client's remaining budget, stopping at the first event that doesn't fit:
+  with completed events only, 4 on a cold cache, up to 14 on a warm one. Events
+  that don't fit get no stats; `events` is always returned in date order.
   A scheduled handler loads the season's team list into Workers KV, and
   `/api/teams/search` matches teams by number prefix or name against that stored
   list. `index.js` routes `/api/*` and holds the `scheduled` handler, `ftc.js` is
@@ -53,14 +61,19 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   with `package-lock.json` committed.
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.
   `app.js` holds the views and `attachTeamPicker(input, { onSelect })`, a reusable
-  team autocomplete for any text input; the team view includes an inline-SVG
-  OPR-by-event chart with each point's OPR labelled. A top nav in the header
-  has "My team" (the saved team's page, or the picker) and "Alliance builder";
+  team autocomplete for any text input; the team view shows an inline-SVG
+  OPR-by-event chart with each point's OPR labelled, then "Live events" (only
+  when an event is live), "Upcoming events" and "Past events" (completed only,
+  newest first). A live event card's matches are open, in two groups:
+  "Completed" (scored match rows) and "Upcoming" (`upcomingMatches` rows with the
+  predicted score, or "—"). A top nav in the header has "My team" (the saved
+  team's page, or the picker) and "Alliance builder";
   `show(view)` hides it on the loading and error views and marks the active item
   with `aria-current="page"`. The alliance builder view (`view-alliance`) opens
   empty from the nav's "Alliance builder" item, with no event, so every team uses
-  its season-latest OPR; or from any match row in an event's "Matches" list,
-  which prefills the match's red and blue teams with the viewed team in slot 1 of
+  its season-latest OPR; or from any match row in an event's "Matches" list
+  (completed or upcoming), which prefills the match's red and blue teams with
+  the viewed team in slot 1 of
   its own alliance and uses each team's OPR at that event where it played it,
   else its season latest. It has two Red and two Blue team slots, each loading
   the team's `/api/team/:n/summary`, and a prediction from the OPR sums. Each

@@ -5,11 +5,12 @@ import {
   teamInfo, teamSummary, todayUtc,
 } from "../src/summary.js";
 import {
-  EVENT_FUTURE, EVENT_PAST, MATCHES, TODAY, fakeApi, match, matchScore, serveUpstream,
+  EVENT_FUTURE, EVENT_PAST, MATCHES, TODAY, fakeApi, match, matchScore, scheduled, serveUpstream,
 } from "./fixtures.js";
 
 const EVENT_LIVE = { ...EVENT_PAST, code: "USMILIVE", dateStart: `${TODAY}T00:00:00`, dateEnd: "2026-12-19T00:00:00" };
 
+const round = (x) => Number(x.toFixed(2));
 const noCalls = () => vi.fn(() => { throw new Error("no calls"); });
 
 describe("solveLinear", () => {
@@ -109,7 +110,7 @@ describe("eventSummary", () => {
     const s = await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY);
     expect(Object.keys(s)).toEqual(["code", "name", "type", "remote", "dateStart", "dateEnd", "venue",
       "city", "stateprov", "country", "status", "record", "rank", "teamCount", "opr", "autoOpr",
-      "teleopOpr", "oprRank", "matchesPlayed", "matches", "qualRecord"]);
+      "teleopOpr", "oprRank", "matchesPlayed", "matches", "upcomingMatches", "qualRecord"]);
     expect(s).toMatchObject({ code: "USMIQ1", type: "Qualifier", remote: false, venue: "Gym" });
     const f = await eventSummary(noCalls(), 2026, EVENT_FUTURE, 1, TODAY);
     expect(f).toMatchObject({ type: null, venue: null, city: null, rank: null, teamCount: null,
@@ -165,6 +166,7 @@ describe("eventSummary", () => {
       ["2026/matches/USMILIVE", undefined, { final: false }],
       ["2026/rankings/USMILIVE", undefined, { final: false }],
       ["2026/scores/USMILIVE/qual", undefined, { final: false }],
+      ["2026/schedule/USMILIVE", { tournamentLevel: "qual", teamNumber: 1 }, { final: false }],
     ]);
   });
 
@@ -217,6 +219,130 @@ describe("eventSummary", () => {
     ];
     const s = await eventSummary(fakeApi({ matches }), 2026, EVENT_PAST, 1, TODAY);
     expect(s.matches.map((m) => m.level)).toEqual(["Qual", "Playoff"]);
+  });
+});
+
+describe("live event upcoming matches", () => {
+  // Every team scores a fixed amount in each qual match: OPRs at the event are exactly these
+  const TRUTH = { 1: 10, 2: 20.25, 3: 30, 4: 40.5 };
+  const sum = (ts) => ts.reduce((s, t) => s + TRUTH[t], 0);
+  const played = [[[1, 2], [3, 4], 1], [[1, 3], [2, 4], 2], [[1, 4], [2, 3], 3]]
+    .map(([r, b, n]) => match(r, b, sum(r), sum(b), { matchNumber: n }));
+  const live = (opts, team = 1) => {
+    const api = fakeApi({ matches: played, ...opts });
+    return { api, run: () => eventSummary(api, 2026, EVENT_LIVE, team, TODAY) };
+  };
+
+  it("makes one schedule call with the qual level, the team and the short TTL", async () => {
+    const { api, run } = live({});
+    await run();
+    const calls = api.mock.calls.filter(([path]) => path.includes("/schedule/"));
+    expect(calls).toEqual([["2026/schedule/USMILIVE", { tournamentLevel: "qual", teamNumber: 1 }, { final: false }]]);
+  });
+
+  it("completed and upcoming events make no schedule call and return upcomingMatches: []", async () => {
+    const api = fakeApi({ schedule: [scheduled(9, [1, 2], [3, 4])] });
+    const done = await eventSummary(api, 2026, EVENT_PAST, 1, TODAY);
+    expect(done.upcomingMatches).toEqual([]);
+    const future = await eventSummary(api, 2026, EVENT_FUTURE, 1, TODAY);
+    expect(future.upcomingMatches).toEqual([]);
+    expect(api.mock.calls.some(([path]) => path.includes("/schedule/"))).toBe(false);
+  });
+
+  it("lists unscored qual matches with the team, sorted by matchNumber", async () => {
+    const schedule = [
+      scheduled(7, [3, 4], [2, 1]),
+      scheduled(2, [1, 3], [2, 4]), // already scored
+      scheduled(5, [2, 1], [3, 4], { description: null }),
+      scheduled(6, [2, 3], [4, 5]), // team not playing
+      scheduled(4, [1, 2], [3, 4], { level: "PLAYOFF" }),
+    ];
+    const { run } = live({ schedule });
+    const s = await run();
+    expect(s.upcomingMatches.map((m) => m.matchNumber)).toEqual([5, 7]);
+    expect(s.upcomingMatches[0]).toEqual({ name: "Match 5", level: "Qual", matchNumber: 5, alliance: "red",
+      partners: [2], opponents: [3, 4], predictedRed: round(sum([2, 1])), predictedBlue: round(sum([3, 4])) });
+    expect(s.upcomingMatches[1]).toMatchObject({ name: "Qualification 7", alliance: "blue", partners: [2],
+      opponents: [3, 4] });
+    expect(s.matches).toHaveLength(3); // played matches unchanged
+  });
+
+  it("a scored playoff with the same number does not hide a qual match", async () => {
+    const matches = [...played, match([1, 2], [3, 4], 90, 10, { level: "PLAYOFF", matchNumber: 8 })];
+    const { run } = live({ matches, schedule: [scheduled(8, [1, 2], [3, 4])] });
+    expect((await run()).upcomingMatches.map((m) => m.matchNumber)).toEqual([8]);
+  });
+
+  it("predicts each alliance as the round2 sum of its teams' OPRs", async () => {
+    const { run } = live({ schedule: [scheduled(9, [1, 4], [2, 3])] });
+    const [m] = (await run()).upcomingMatches;
+    expect(m.predictedRed).toBe(Number((TRUTH[1] + TRUTH[4]).toFixed(2)));
+    expect(m.predictedBlue).toBe(Number((TRUTH[2] + TRUTH[3]).toFixed(2)));
+    expect([m.predictedRed, m.predictedBlue]).toEqual([50.5, 50.25]);
+  });
+
+  it("predictions are null when any team lacks an OPR or an alliance is empty", async () => {
+    const schedule = [scheduled(9, [1, 2], [3, 99]), scheduled(10, [1, 2], [])];
+    const { run } = live({ schedule });
+    const s = await run();
+    expect(s.upcomingMatches.map((m) => [m.predictedRed, m.predictedBlue])).toEqual([[null, null], [null, null]]);
+  });
+
+  it("a schedule ApiError keeps the other stats and gives upcomingMatches: []", async () => {
+    const plain = await live({ schedule: [] }).run();
+    const s = await live({ scheduleError: new ApiError(500, "boom") }).run();
+    expect(s.upcomingMatches).toEqual([]);
+    expect(s).toEqual(plain);
+    expect(s.record).toEqual({ wins: 1, losses: 2, ties: 0 });
+    expect(s.opr).toBe(10);
+    expect(s.matches).toHaveLength(3);
+  });
+
+  it("other schedule errors propagate", async () => {
+    await expect(live({ scheduleError: new TypeError("bug") }).run()).rejects.toThrow("bug");
+  });
+
+  it("a missing schedule key counts as an empty list", async () => {
+    const base = fakeApi({ matches: played });
+    const api = vi.fn(async (path, params) => (path.includes("/schedule/") ? {} : base(path, params)));
+    expect((await eventSummary(api, 2026, EVENT_LIVE, 1, TODAY)).upcomingMatches).toEqual([]);
+  });
+});
+
+describe("teamSummary planner", () => {
+  const completed = (n) => ({ ...EVENT_PAST, code: `C${n}`, dateStart: `2026-10-0${n}T00:00:00`, dateEnd: null });
+  const liveEv = (n) => ({ ...EVENT_LIVE, code: `L${n}`, dateStart: `2026-12-1${n}T00:00:00` });
+  const withStats = (s) => s.events.filter((e) => e.record).map((e) => e.code);
+
+  /** fakeApi with a remaining() budget that every call spends 3 of. */
+  function budgeted(budget, events) {
+    const base = fakeApi({ events });
+    const api = vi.fn(async (path, params) => {
+      budget -= 3;
+      return base(path, params);
+    });
+    api.remaining = () => budget;
+    return api;
+  }
+
+  it("costs a live event 12 subrequests and a completed one 9, stopping at the first that doesn't fit", async () => {
+    const events = [completed(1), liveEv(7)];
+    const cases = [[11, []], [12, ["L7"]], [20, ["L7"]], [21, ["C1", "L7"]]];
+    for (const [budget, codes] of cases) {
+      const s = await teamSummary(budgeted(budget + 6, events), 2026, 1, TODAY); // 6 for teams and events
+      expect(withStats(s)).toEqual(codes);
+    }
+  });
+
+  it("plans live events first when the budget is short, and returns events in date order", async () => {
+    const events = [liveEv(8), completed(3), completed(1), liveEv(7), completed(2), completed(4), EVENT_FUTURE];
+    const api = fakeApi({ events }); // no remaining(): the local count starts at 44
+    const s = await teamSummary(api, 2026, 1, TODAY);
+    expect(s.events.map((e) => e.code)).toEqual(["C1", "C2", "C3", "C4", "L7", "L8", "USMIQ9"]);
+    expect(withStats(s)).toEqual(["C1", "C2", "L7", "L8"]); // 12 + 12 + 9 + 9 = 42
+    const firstMatches = api.mock.calls.map(([p]) => p).filter((p) => p.includes("/matches/"));
+    expect(firstMatches).toEqual(["2026/matches/L7", "2026/matches/L8", "2026/matches/C1", "2026/matches/C2"]);
+    expect(s.events.slice(2, 4).map((e) => e.upcomingMatches)).toEqual([[], []]);
   });
 });
 
@@ -352,6 +478,7 @@ describe("team", () => {
       "2026/matches/USMILIVE": ["max-age=120", "120"],
       "2026/rankings/USMILIVE": ["max-age=120", "120"],
       "2026/scores/USMILIVE/qual": ["max-age=120", "120"],
+      "2026/schedule/USMILIVE?tournamentLevel=qual&teamNumber=1": ["max-age=120", "120"],
     });
   });
 
