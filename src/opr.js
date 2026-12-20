@@ -1,39 +1,66 @@
-// Season OPR ranks: a scheduled walk that computes every team's OPR at every event of a season into
-// Workers KV, and the lookup of one team's rank among all teams by best event OPR.
+// Season OPR ranks: a scheduled walk that computes every team's npOPR at every event of a season into
+// Workers KV, and the lookup of one team's rank among all teams by best event npOPR.
 
 import { ApiError } from "./ftc.js";
-import { computeOpr, eventStatus, qualAlliances, round2, todayUtc } from "./summary.js";
+import { computeOpr, eventStatus, isScored, parseDate, qualAlliances, round2, todayUtc } from "./summary.js";
 import { requireKv, runRecord } from "./teams.js";
 
 export const OPR_EVENTS_PER_RUN = 10; // event match fetches per scheduled run, besides the event list
 export const OPR_LIVE_REFRESH = 3600; // seconds; a live event is fetched again after this
 export const OPR_EVENT_LIST_REFRESH = 21600; // seconds; an incomplete season's event list is reloaded after this
+export const OPR_FINAL_GRACE_DAYS = 3; // UTC days after its end date that an ended event stays refetchable
+export const OPR_GRACE_REFRESH = 21600; // seconds; an ended event in its grace period is fetched again after this
+export const OPR_WALK_VERSION = 2; // walk states of any other version have no final events (a one-time refetch)
 
 export const oprKey = (season) => `opr:${season}`; // { season, updatedAt, teams: [[number, bestOpr, code], ...] }
-export const oprWalkKey = (season) => `opr:${season}:walk`; // { listLoadedAt, events: { code: {...} } }
+export const oprWalkKey = (season) => `opr:${season}:walk`; // { version, listLoadedAt, events: { code: {...} } }
 // The walk key also holds lastRun (the run record of the run that wrote it) and lastError ({ at, status } or null)
 
-/** Every team's OPR at one event from its match list, as [[team, opr], ...]. */
+/**
+ * Every team's npOPR (non-penalty OPR, as FTCScout ranks by) at one event from its match list, as
+ * [[team, npOpr], ...]. An alliance's score without penalties is its final score less the other alliance's
+ * scoreFoul, the points that alliance's fouls gave it.
+ */
 export function eventOprs(matches) {
-  return [...computeOpr(qualAlliances(matches))].map(([t, x]) => [t, round2(x)]);
+  const np = matches.map((m) => (isScored(m) ? { ...m, scoreRedFinal: m.scoreRedFinal - m.scoreBlueFoul,
+    scoreBlueFinal: m.scoreBlueFinal - m.scoreRedFoul } : m));
+  return [...computeOpr(qualAlliances(np))].map(([t, x]) => [t, round2(x)]);
 }
+
+/** Whether one of the walk state's events is final: never in a state of another OPR_WALK_VERSION. */
+export const isFinal = (state, e) => state.version === OPR_WALK_VERSION && e.final;
 
 /** A season is complete once its list is loaded and every listed event is final. */
 export const isComplete = (state) => {
   const events = Object.values(state.events);
-  return events.length > 0 && events.every((e) => e.final);
+  return events.length > 0 && events.every((e) => isFinal(state, e));
 };
 
+const endDate = (e) => parseDate(e.dateEnd) || parseDate(e.dateStart);
+
+/** Whether today is more than OPR_FINAL_GRACE_DAYS days after the event's end date (false without dates). */
+function graceOver(e, today) {
+  const end = endDate(e);
+  if (!end) return false;
+  const last = new Date(Date.parse(`${end}T00:00:00Z`) + OPR_FINAL_GRACE_DAYS * 86_400_000);
+  return today > last.toISOString().slice(0, 10);
+}
+
 /**
- * The codes of the events due a fetch: not final, not upcoming, and never fetched, ended since the last
- * fetch, or live and fetched over OPR_LIVE_REFRESH ago. Oldest fetch first (never fetched first), then by date.
+ * The codes of the events due a fetch: not final, not upcoming, and never fetched, live and fetched
+ * OPR_LIVE_REFRESH ago, or ended and either fetched on or before its end date, past its grace period, or
+ * fetched OPR_GRACE_REFRESH ago. Oldest fetch first (never fetched first), then by date.
  */
 export function dueEvents(state, today, now) {
   const due = Object.entries(state.events).filter(([, e]) => {
-    if (e.final) return false;
+    if (isFinal(state, e)) return false;
     const status = eventStatus(e, today);
     if (status === "upcoming") return false;
-    return e.fetchedAt === null || status === "completed" || now - e.fetchedAt >= OPR_LIVE_REFRESH * 1000;
+    if (e.fetchedAt === null) return true;
+    const age = now - e.fetchedAt;
+    if (status === "live") return age >= OPR_LIVE_REFRESH * 1000;
+    return new Date(e.fetchedAt).toISOString().slice(0, 10) <= endDate(e) || graceOver(e, today)
+      || age >= OPR_GRACE_REFRESH * 1000;
   });
   due.sort(([, a], [, b]) => {
     const x = a.dateStart || "", y = b.dateStart || "";
@@ -76,8 +103,10 @@ export async function refreshOprRanks(api, kv, seasons, calls, today = todayUtc(
 }
 
 async function walkSeason(api, kv, season, saved, needsList, today, now, calls, from) {
-  // a copy, so that `saved` stays as stored for an error run's write
-  const state = { listLoadedAt: saved?.listLoadedAt ?? null, events: { ...saved?.events } };
+  // the pre-run events, none final when `saved` is of another version, kept as they are for an error run's write
+  const before = saved?.version === OPR_WALK_VERSION ? saved.events : Object.fromEntries(
+    Object.entries(saved?.events ?? {}).map(([code, e]) => [code, { ...e, final: false }]));
+  const state = { version: OPR_WALK_VERSION, listLoadedAt: saved?.listLoadedAt ?? null, events: { ...before } };
   const lastError = saved?.lastError ?? null;
   let listed = false;
   let events = 0;
@@ -99,15 +128,15 @@ async function walkSeason(api, kv, season, saved, needsList, today, now, calls, 
       if (events >= OPR_EVENTS_PER_RUN || api.remaining() < 1) break;
       const matches = (await api(`${season}/matches/${code}`, undefined, { cache: false })).matches || [];
       const e = { ...state.events[code], oprs: eventOprs(matches), fetchedAt: now };
-      e.final = eventStatus(e, today) === "completed";
+      e.final = graceOver(e, today);
       state.events[code] = e;
       events++;
     }
   } catch (e) {
     if (!(e instanceof ApiError)) throw e;
     const lastRun = runRecord(api, calls, from, now, "error", { events }, 1);
-    await kv.put(oprWalkKey(season), JSON.stringify({ listLoadedAt: saved?.listLoadedAt ?? null,
-      events: saved?.events ?? {}, lastRun, lastError: { at: lastRun.finishedAt, status: e.status ?? null } }));
+    await kv.put(oprWalkKey(season), JSON.stringify({ version: OPR_WALK_VERSION,
+      listLoadedAt: saved?.listLoadedAt ?? null, events: before, lastRun, lastError: { at: lastRun.finishedAt, status: e.status ?? null } }));
     return { season, status: "error", events, eventsLeft: null, teams: null, error: e.status };
   }
 

@@ -550,7 +550,7 @@ function renderHome(d) {
 
     <div id="home-stats">${statsHtml(d.events)}</div>
     <div class="opr-rank-row">
-${r ? `      <div class="opr-rank">OPR rank #${esc(fmtInt(r.rank))} of ${esc(fmtInt(r.of))} teams · top ${esc(fmtInt(r.topPercent))}%</div>
+${r ? `      <div class="opr-rank">OPR rank #${esc(fmtInt(r.rank))} of ${esc(fmtInt(r.of))} teams · top ${esc(fmtInt(r.topPercent))}% · best npOPR ${esc(fmtNum(r.bestOpr))}</div>
 ` : ""}      <button type="button" id="opr-history-btn" class="link-btn opr-history-btn">OPR history ›</button>
     </div>
     <h2 class="section-title">OPR by event</h2>

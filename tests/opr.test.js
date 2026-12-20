@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../src/ftc.js";
 import {
-  OPR_EVENTS_PER_RUN, OPR_EVENT_LIST_REFRESH, OPR_LIVE_REFRESH, eventOprs, oprKey, oprWalkKey,
-  oprHistory, refreshOprRanks, seasonOprRank,
+  OPR_EVENTS_PER_RUN, OPR_EVENT_LIST_REFRESH, OPR_FINAL_GRACE_DAYS, OPR_GRACE_REFRESH, OPR_LIVE_REFRESH,
+  OPR_WALK_VERSION, dueEvents, eventOprs, isComplete, isFinal, oprKey, oprWalkKey, oprHistory, refreshOprRanks,
+  seasonOprRank,
 } from "../src/opr.js";
 import { FakeKV, TODAY, match } from "./fixtures.js";
 
-const NOW = 1_000_000_000;
+const NOW = Date.UTC(2026, 11, 18, 12); // 2026-12-18T12:00:00Z, on TODAY
 let clock;
 beforeEach(() => {
   clock = vi.spyOn(Date, "now").mockReturnValue(NOW);
@@ -63,6 +64,16 @@ describe("eventOprs", () => {
     for (const x of oprs.values()) expect(x).toBe(Number(x.toFixed(2)));
     const doubled = new Map(eventOprs(games(2)));
     for (const [t, x] of oprs) expect(doubled.get(t)).toBeCloseTo(2 * x, 1);
+  });
+
+  it("is the npOPR: each alliance's score less the points the other alliance's fouls gave it", () => {
+    const fouled = [
+      match([1, 2], [3, 4], 10 + 4, 20 + 6, { fouls: [6, 4] }), // red's fouls gave blue 6, blue's gave red 4
+      match([1, 3], [2, 4], 30, 5 + 10, { fouls: [10, 0] }),
+      match([1, 4], [2, 3], 15 + 3, 25, { fouls: [0, 3] }),
+      match([1, 2], [3, 4], null, null, { posted: false, fouls: [5, 5] }),
+    ];
+    expect(eventOprs(fouled)).toEqual(eventOprs(games(1)));
   });
 
   it("an event with no scored qual matches has an empty result", () => {
@@ -155,17 +166,17 @@ describe("refreshOprRanks", () => {
       eventOprs(games(2)).map(([t, x]) => [t, x, "LIVE"]).sort((a, b) => b[1] - a[1] || a[0] - b[0]));
 
     api.mockClear();
-    clock.mockReturnValue(NOW + OPR_LIVE_REFRESH * 1000 + 1);
+    clock.mockReturnValue(Date.UTC(2026, 11, 20, 1));
     expect(await refreshOprRanks(api, kv, [2026], [], "2026-12-20")).toMatchObject({ status: "done", events: 1 });
-    expect(paths(api)).toEqual(["2026/matches/LIVE"]);
-    expect((await walkOf(kv)).events.LIVE.final).toBe(true);
+    expect(paths(api)).toEqual(["2026/events", "2026/matches/LIVE"]); // the list is stale by now too
+    expect((await walkOf(kv)).events.LIVE.final).toBe(false); // in its grace period
   });
 
   it("refreshes the event list after OPR_EVENT_LIST_REFRESH, merging codes", async () => {
     const kept = { dateStart: "2026-10-01T00:00:00", dateEnd: "2026-10-01T00:00:00", fetchedAt: 5, final: true,
       oprs: [[7, 50]] };
     const gone = { ...kept, oprs: [[8, 90]] };
-    const kv = new FakeKV({ [oprWalkKey(2026)]: JSON.stringify({ listLoadedAt: NOW, events: {
+    const kv = new FakeKV({ [oprWalkKey(2026)]: JSON.stringify({ version: OPR_WALK_VERSION, listLoadedAt: NOW, events: {
       A: kept, B: gone, F: { dateStart: "2027-01-10", dateEnd: "2027-01-10", fetchedAt: null, final: false, oprs: [] },
     } }) });
     const api = fakeApi({ events: [{ ...ev("A", "2026-10-02"), name: "moved" }, ev("F", "2027-01-10"),
@@ -203,7 +214,8 @@ describe("refreshOprRanks", () => {
     expect(walk.lastRun).toEqual({ startedAt: NOW, finishedAt: NOW, ms: 0, status: "partial", events: 10,
       ftcCalls: 11, rateLimited: 0, ftcErrors: 0, subrequests: 13, kvWrites: 2 });
     expect(walk.lastError).toBeNull();
-    expect(Object.keys(walk)).toEqual(["listLoadedAt", "events", "lastRun", "lastError"]);
+    expect(Object.keys(walk)).toEqual(["version", "listLoadedAt", "events", "lastRun", "lastError"]);
+    expect(walk.version).toBe(OPR_WALK_VERSION);
     expect(await ranksOf(kv)).not.toHaveProperty("lastRun");
 
     const listOnly = new FakeKV({ [oprWalkKey(2026)]: JSON.stringify({ listLoadedAt: 0, events: {} }) });
@@ -253,7 +265,7 @@ describe("refreshOprRanks", () => {
     expect(await refreshOprRanks(list, kv, [2026], calls, TODAY)).toMatchObject({ status: "error", error: 429,
       events: 0 });
     expect(kv.writes.map(([op, key]) => [op, key])).toEqual([["put", "opr:2026:walk"]]);
-    expect(await walkOf(kv)).toEqual({ listLoadedAt: null, events: {}, lastRun: { startedAt: NOW, finishedAt: NOW,
+    expect(await walkOf(kv)).toEqual({ version: OPR_WALK_VERSION, listLoadedAt: null, events: {}, lastRun: { startedAt: NOW, finishedAt: NOW,
       ms: 0, status: "error", events: 0, ftcCalls: 1, rateLimited: 1, ftcErrors: 0, subrequests: 1, kvWrites: 1 },
     lastError: { at: NOW, status: 429 } });
 
@@ -324,6 +336,157 @@ describe("refreshOprRanks", () => {
     const kv = new FakeKV();
     await refreshOprRanks(api, kv, [2026], [], TODAY);
     expect((await ranksOf(kv)).teams.map(([t, x]) => [t, x])).toEqual([[2, 25], [9, 25]]);
+  });
+});
+
+describe("refreshOprRanks after an event ends", () => {
+  const at = (day, hour = 12) => Date.UTC(2026, 11, day, hour); // a time on 2026-12-<day>, UTC
+  const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
+  const matchCalls = (api) => paths(api).filter((p) => p.includes("/matches/"));
+  const run = async (api, kv, t) => {
+    clock.mockReturnValue(t);
+    return refreshOprRanks(api, kv, [2026], [], dayOf(t));
+  };
+
+  it("refetches an event whose results changed after its first post-end fetch, and the ranking follows", async () => {
+    let late = []; // nothing uploaded yet when the walk first sees the event ended
+    const api = fakeApi({ events: [ev("OLD", "2026-11-01"), ev("LT", "2026-12-05")],
+      matches: (code) => (code === "LT" ? late : games(1)) });
+    const kv = new FakeKV();
+    await run(api, kv, at(6, 0)); // 00:00 UTC on the 6th: the evening of the last day in the US
+    expect((await walkOf(kv)).events.LT).toMatchObject({ fetchedAt: at(6, 0), final: false, oprs: [] });
+    const [team, opr] = eventOprs(games(1)).find(([, x]) => x > 0);
+    expect((await ranksOf(kv)).teams).toContainEqual([team, opr, "OLD"]);
+
+    late = games(1).slice(0, 1); // partial results, then the rest
+    api.mockClear();
+    expect((await run(api, kv, at(6, 0) + OPR_GRACE_REFRESH * 1000 - 1)).status).toBe("idle");
+    expect(api).not.toHaveBeenCalled();
+    await run(api, kv, at(6, 0) + OPR_GRACE_REFRESH * 1000);
+    expect(matchCalls(api)).toEqual(["2026/matches/LT"]);
+    expect((await walkOf(kv)).events.LT.oprs).toEqual(eventOprs(late));
+
+    late = games(3);
+    api.mockClear();
+    await run(api, kv, at(7));
+    expect(matchCalls(api)).toEqual(["2026/matches/LT"]);
+    expect((await walkOf(kv)).events.LT).toMatchObject({ final: false, oprs: eventOprs(games(3)) });
+    expect((await ranksOf(kv)).teams).toContainEqual([team, eventOprs(games(3)).find(([t]) => t === team)[1], "LT"]);
+  });
+
+  it("an ended event stays refetchable every OPR_GRACE_REFRESH for OPR_FINAL_GRACE_DAYS, then is final for good", async () => {
+    expect([OPR_FINAL_GRACE_DAYS, OPR_GRACE_REFRESH, OPR_WALK_VERSION]).toEqual([3, 21600, 2]);
+    const api = fakeApi({ events: [ev("G", "2026-12-04", "2026-12-05")] });
+    const kv = new FakeKV();
+    await run(api, kv, at(6));
+    expect((await walkOf(kv)).events.G).toMatchObject({ fetchedAt: at(6), final: false });
+
+    api.mockClear();
+    expect((await run(api, kv, at(6) + OPR_GRACE_REFRESH * 1000 - 1)).status).toBe("idle");
+    expect(api).not.toHaveBeenCalled();
+    await run(api, kv, at(6) + OPR_GRACE_REFRESH * 1000);
+    expect(matchCalls(api)).toEqual(["2026/matches/G"]);
+    expect((await walkOf(kv)).events.G.final).toBe(false);
+
+    api.mockClear();
+    await run(api, kv, at(8, 23)); // the last day of grace
+    expect(matchCalls(api)).toEqual(["2026/matches/G"]);
+    expect((await walkOf(kv)).events.G).toMatchObject({ fetchedAt: at(8, 23), final: false });
+
+    api.mockClear();
+    await run(api, kv, at(9, 0)); // under OPR_GRACE_REFRESH later, but the grace period is over
+    expect(matchCalls(api)).toEqual(["2026/matches/G"]);
+    expect((await walkOf(kv)).events.G).toMatchObject({ fetchedAt: at(9, 0), final: true });
+
+    api.mockClear();
+    const writes = kv.writes.length;
+    expect((await run(api, kv, at(9, 0) + 100 * OPR_EVENT_LIST_REFRESH * 1000)).status).toBe("idle");
+    expect(api).not.toHaveBeenCalled();
+    expect(kv.writes).toHaveLength(writes);
+  });
+
+  it("an event fetched on or before its end date is due as soon as it has ended", () => {
+    const e = { dateStart: "2026-12-05", dateEnd: "2026-12-05", fetchedAt: at(5, 23), final: false, oprs: [] };
+    const state = { version: OPR_WALK_VERSION, events: { E: e } };
+    expect(dueEvents(state, "2026-12-05", at(5, 23) + 1)).toEqual([]); // live, fetched just now
+    expect(dueEvents(state, "2026-12-06", at(6, 0))).toEqual(["E"]);
+    expect(dueEvents({ ...state, events: { E: { ...e, fetchedAt: at(6, 0) } } }, "2026-12-06", at(6, 1)))
+      .toEqual([]);
+    expect(dueEvents({ ...state, events: { E: { ...e, dateEnd: null } } }, "2026-12-06", at(6, 0)))
+      .toEqual(["E"]); // dateStart stands in for a missing dateEnd
+    const undated = { dateStart: null, dateEnd: null, fetchedAt: at(6, 0), final: false, oprs: [] };
+    expect(dueEvents({ ...state, events: { U: undated } }, "2026-12-09", at(6, 0) + OPR_LIVE_REFRESH * 1000))
+      .toEqual(["U"]); // an undated event counts as live and is never final
+    const api = fakeApi({ events: [{ code: "U", dateStart: null, dateEnd: null }] });
+    return refreshOprRanks(api, new FakeKV(), [2026], [], "2026-12-09").then((r) => expect(r.status).toBe("done"));
+  });
+});
+
+describe("refreshOprRanks repairing a walk state of an older version", () => {
+  const codes = Array.from({ length: 12 }, (_, i) => `R${String(i).padStart(2, "0")}`);
+  const old = (fetchedAt = 5) => ({ listLoadedAt: NOW, events: Object.fromEntries(codes.map((code, i) => [code, {
+    dateStart: `2026-10-${String(i + 1).padStart(2, "0")}`, dateEnd: `2026-10-${String(i + 1).padStart(2, "0")}`,
+    fetchedAt, final: true, oprs: [[1, 5]] }])) });
+  const oldKv = () => new FakeKV({ [oprWalkKey(2026)]: JSON.stringify(old()) });
+  const list = codes.map((code, i) => ev(code, `2026-10-${String(i + 1).padStart(2, "0")}`));
+
+  it("has no final events, so every ended event is due and the season isn't complete", () => {
+    const state = old();
+    expect(isFinal(state, state.events.R00)).toBe(false);
+    expect(isComplete(state)).toBe(false);
+    expect(dueEvents(state, TODAY, NOW)).toEqual(codes);
+    expect(isComplete({ ...state, version: OPR_WALK_VERSION })).toBe(true);
+    expect(dueEvents({ ...state, version: OPR_WALK_VERSION }, TODAY, NOW)).toEqual([]);
+  });
+
+  it("refetches OPR_EVENTS_PER_RUN events a run, storing the rest not final, until the season goes idle", async () => {
+    const kv = oldKv();
+    const api = fakeApi({ events: list });
+    expect(await refreshOprRanks(api, kv, [2026], [], TODAY)).toMatchObject({ status: "partial", events: 10,
+      eventsLeft: 2 });
+    expect(paths(api)).toEqual(codes.slice(0, OPR_EVENTS_PER_RUN).map((c) => `2026/matches/${c}`));
+    expect(kv.writes.map(([, key]) => key)).toEqual(["opr:2026:walk", "opr:2026"]);
+    const walk = await walkOf(kv);
+    expect(walk.version).toBe(OPR_WALK_VERSION);
+    expect(walk.events.R00).toMatchObject({ fetchedAt: NOW, final: true, oprs: eventOprs(games(1)) });
+    for (const code of ["R10", "R11"]) {
+      expect(walk.events[code]).toEqual({ ...old().events[code], final: false });
+    }
+
+    api.mockClear();
+    clock.mockReturnValue(NOW + 600_000);
+    expect(await refreshOprRanks(api, kv, [2026], [], TODAY)).toMatchObject({ status: "done", events: 2 });
+    expect(paths(api)).toEqual(["2026/matches/R10", "2026/matches/R11"]);
+
+    api.mockClear();
+    const writes = kv.writes.length;
+    expect((await refreshOprRanks(api, kv, [2026], [], TODAY)).status).toBe("idle");
+    expect(api).not.toHaveBeenCalled();
+    expect(kv.writes).toHaveLength(writes);
+  });
+
+  it("an FTC error during a repair run writes the pre-run events not final, so they stay due", async () => {
+    const kv = oldKv();
+    const api = fakeApi({ events: list, matches: (code) => {
+      if (code === "R02") throw new ApiError(429, "slow down");
+      return games(1);
+    } });
+    expect(await refreshOprRanks(api, kv, [2026], [], TODAY)).toMatchObject({ status: "error", events: 2 });
+    expect(kv.writes.map(([, key]) => key)).toEqual(["opr:2026:walk"]);
+    const walk = await walkOf(kv);
+    expect(walk.version).toBe(OPR_WALK_VERSION);
+    expect(walk.events).toEqual(Object.fromEntries(Object.entries(old().events).map(([c, e]) => [c,
+      { ...e, final: false }])));
+    expect(dueEvents(walk, TODAY, NOW)).toEqual(codes);
+  });
+
+  it("stops at api.remaining() with many events due, within 2 KV writes", async () => {
+    const kv = oldKv();
+    const api = fakeApi({ events: list, budget: 4 });
+    expect(await refreshOprRanks(api, kv, [2026], [], TODAY)).toMatchObject({ status: "partial", events: 4,
+      eventsLeft: 8 });
+    expect(paths(api)).toHaveLength(4);
+    expect(kv.writes).toHaveLength(2);
   });
 });
 

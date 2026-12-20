@@ -85,17 +85,29 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   missing, or older than `OPR_EVENT_LIST_REFRESH` (6 hours) while some event isn't
   final, then fetches `{season}/matches/{code}` (both `cache: false`) for up to
   `OPR_EVENTS_PER_RUN` (10) due events while `api.remaining() >= 1`. An event is due
-  when it isn't final or upcoming and was never fetched, has ended since its last
-  fetch, or is live and was fetched over `OPR_LIVE_REFRESH` (1 hour) ago; one fetched
-  after it ended is final and never fetched again. Each event's result is the whole
-  `computeOpr` map over its qual alliances (`qualAlliances` in `summary.js`, shared
-  with `eventSummary`). State lives in `TEAM_LIST` under `opr:<season>:walk`
-  (`{ listLoadedAt, events: { code: { dateStart, dateEnd, fetchedAt, final, oprs } } }`,
-  kept for good), and each team's best OPR under `opr:<season>`
-  (`{ season, updatedAt, teams: [[number, bestOpr, code], ...] }`, best first). A run
-  makes at most 2 KV writes and none when it has nothing to do; an FTC error writes
-  only that season's walk key, once, with the state from before the run (or
-  `{ listLoadedAt: null, events: {} }`, which still loads the list next run).
+  when it isn't final or upcoming and was never fetched, or is live and was fetched
+  `OPR_LIVE_REFRESH` (1 hour) ago or more, or has ended and either was last fetched on
+  or before its end date (UTC), was fetched `OPR_GRACE_REFRESH` (6 hours) ago or more,
+  or is past its grace period. The grace period is over once today (UTC) is more than
+  `OPR_FINAL_GRACE_DAYS` (3) days after `dateEnd` (or `dateStart`): `dateEnd`
+  2026-12-05 is over from 2026-12-09. A fetch makes an event final only when its grace
+  period is over, and a final event is never fetched again; each fetch replaces the
+  event's `oprs`. Each event's result is its npOPR (non-penalty OPR, what FTCScout
+  ranks by): `computeOpr` over its qual alliances (`qualAlliances` in `summary.js`)
+  with each alliance's score less the other alliance's `scoreRedFoul`/`scoreBlueFoul`,
+  so the season rank is by best npOPR (the team page's OPR still includes penalties).
+  State lives in `TEAM_LIST` under `opr:<season>:walk` (`{ version, listLoadedAt,
+  events: { code: { dateStart, dateEnd, fetchedAt, final, oprs } } }`, kept for good),
+  and each team's best npOPR under `opr:<season>`
+  (`{ season, updatedAt, teams: [[number, bestOpr, code], ...] }`, best first). Every
+  walk write stores `version: OPR_WALK_VERSION` (2); a saved state of any other version
+  (or none) has no final events (`isFinal(state, e)`, used by `dueEvents`, `isComplete`
+  and the admin view), and the next run that writes it stores every event it didn't
+  fetch with `final: false`. That is a one-time repair: every event is refetched once,
+  within the normal per-run cap. A run makes at most 2 KV writes and none when it has
+  nothing to do; an FTC error writes only that season's walk key, once, with the events
+  from before the run (all `final: false` when the saved state was of another version;
+  or `{ version, listLoadedAt: null, events: {} }`, which still loads the list next run).
   Each walk run that writes KV stores `lastRun` (`{ startedAt, finishedAt, ms, status,
   pages | events, ftcCalls, rateLimited, ftcErrors, subrequests, kvWrites }`, from
   `runRecord` in `teams.js`) and `lastError` (`{ at, status }` or `null`, carried
@@ -155,7 +167,7 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `teamPath()` adds `?season=` to every team request (not search), and changing it
   reloads the current view. A top nav in the header has "My team" (the saved
   team's page, or the picker) and "Alliance builder". Directly under the team
-  view's stats cards, `oprRank` shows as "OPR rank #167 of 6,236 teams · top 3%"
+  view's stats cards, `oprRank` shows as "OPR rank #167 of 6,236 teams · top 3% · best npOPR 98.3"
   (numbers formatted with `toLocaleString("en-US")`), and nothing when it is `null`;
   `show(view)` hides it on the loading and error views and marks the active item
   with `aria-current="page"`. Below the rank line (or in its place when there is no

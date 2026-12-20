@@ -15,7 +15,7 @@ Self-scouting:
   `localStorage`, so the app opens on it next time.
 - **Top nav** with "My team" and "Alliance builder".
 - **Team page** with the season record and OPR, the team's **season OPR rank** against
-  all teams (for example "OPR rank #167 of 6,236 teams · top 3%"), and an
+  all teams by best npOPR (for example "OPR rank #167 of 6,236 teams · top 3% · best npOPR 98.3"), and an
   **OPR-by-event chart** with labelled points.
 - **OPR history view**, opened from the "OPR history" link under the rank line: the
   team's world OPR rank in every supported season, as a percentile chart (best at the
@@ -65,9 +65,14 @@ The same 10-minute cron runs the OPR walk after the team-list walk, sharing one 
 client, so the two together stay within 50 subrequests. Each run works on one season,
 newest first (2026, then 2025 and 2024): it loads the season's event list (reloaded every
 6 hours until every event is final), then fetches the matches of up to 10 events and
-computes every team's OPR at each. An event is fetched once after it has ended and then
-never again; a live event is fetched at most once an hour; upcoming events are skipped.
-Progress is kept in KV under `opr:<season>:walk`, and each team's best OPR under
+computes every team's npOPR (non-penalty OPR, as FTCScout ranks by) at each. A live event
+is fetched at most once an hour; upcoming events are skipped. An ended event is fetched
+again once it has ended, then every 6 hours for a 3-day grace period after its end date
+(UTC), so late or corrected results still count; the first fetch after the grace period
+makes it final, and it is never fetched again. A one-time repair (a `version` in the walk
+state) treats every event stored by the older walk as not final, so each one is fetched
+once more, 10 a run. Progress is kept in KV under `opr:<season>:walk`, and each team's
+best npOPR under
 `opr:<season>`. A run makes at most 2 KV writes, a run that hits an FTC error makes 1 (the
 walk key, with its state as it was before the run), and a run with nothing to do makes none,
 so it stays inside the Workers free plan (no paid bindings, well under 1,000 KV writes a
@@ -146,10 +151,11 @@ For maintainers: run `/factory run` in Claude Code to build the labeled issues;
   scores, because the FTC API doesn't provide it. It can be negative, because it is a
   least-squares estimate. Displayed OPR numbers keep their sign, but predicted scores
   (builder and upcoming matches) and strategy notes count a negative OPR as 0.
-- **Season OPR rank** compares a team's best event OPR this season with every other
-  team's. A scheduled job computes every team's OPR at every event of the season into
+- **Season OPR rank** compares a team's best event npOPR (OPR without penalty points, as
+  FTCScout ranks) this season with every other team's. A scheduled job computes every
+  team's npOPR at every event of the season into
   Workers KV (`opr:<season>`), and the summary reads the team's rank from there in one KV
-  read. Teams tie when their best OPRs are equal, `top N%` rounds up, and only teams with
+  read. Teams tie when their best npOPRs are equal, `top N%` rounds up, and only teams with
   an OPR at some event are counted. The OPR history view shows the same rank for every
   supported season from one KV read per season; a season the job hasn't ranked the team
   in shows "No rank".
@@ -239,9 +245,14 @@ The same 10-minute cron runs the OPR walk after the team-list walk, sharing one 
 client, so the two together stay within 50 subrequests. Each run works on one season,
 newest first (2026, then 2025 and 2024): it loads the season's event list (reloaded every
 6 hours until every event is final), then fetches the matches of up to 10 events and
-computes every team's OPR at each. An event is fetched once after it has ended and then
-never again; a live event is fetched at most once an hour; upcoming events are skipped.
-Progress is kept in KV under `opr:<season>:walk`, and each team's best OPR under
+computes every team's npOPR (non-penalty OPR, as FTCScout ranks by) at each. A live event
+is fetched at most once an hour; upcoming events are skipped. An ended event is fetched
+again once it has ended, then every 6 hours for a 3-day grace period after its end date
+(UTC), so late or corrected results still count; the first fetch after the grace period
+makes it final, and it is never fetched again. A one-time repair (a `version` in the walk
+state) treats every event stored by the older walk as not final, so each one is fetched
+once more, 10 a run. Progress is kept in KV under `opr:<season>:walk`, and each team's
+best npOPR under
 `opr:<season>`. A run makes at most 2 KV writes, a run that hits an FTC error makes 1 (the
 walk key, with its state as it was before the run), and a run with nothing to do makes none,
 so it stays inside the Workers free plan (no paid bindings, well under 1,000 KV writes a

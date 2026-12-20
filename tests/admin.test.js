@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { adminPage, esc, safeEqual } from "../src/admin.js";
+import { OPR_WALK_VERSION } from "../src/opr.js";
 import { FakeKV } from "./fixtures.js";
 
 const NOW = Date.UTC(2026, 11, 19, 10, 15, 0); // 2026-12-19T10:15:00Z
@@ -87,9 +88,9 @@ describe("adminPage", () => {
   it("OPR seasons: complete, idle, walking on a due list, and error", async () => {
     const listed = NOW - 3_600_000; // 09:15, so the list is due again at 15:15
     const { s2026, s2025, s2024 } = await page({
-      "opr:2026:walk": { listLoadedAt: listed, events: { A: event(), B: event({ dateStart: "2099-01-01",
+      "opr:2026:walk": { version: OPR_WALK_VERSION, listLoadedAt: listed, events: { A: event(), B: event({ dateStart: "2099-01-01",
         dateEnd: "2099-01-01", fetchedAt: null, final: false }) }, lastRun: { status: "done", events: 2 } },
-      "opr:2025:walk": { listLoadedAt: 0, events: { A: event() } },
+      "opr:2025:walk": { version: OPR_WALK_VERSION, listLoadedAt: 0, events: { A: event() } },
       "opr:2024:walk": { listLoadedAt: 0, events: {}, lastRun: { status: "partial", events: 4 } },
     });
     expect(status(s2026)).toBe("idle");
@@ -108,6 +109,18 @@ describe("adminPage", () => {
     expect(failed).toContain("<dt>Events listed</dt><dd>0</dd>");
     expect(failed).toContain("<dt>Event list loaded</dt><dd>—</dd>");
     expect(failed).toContain("<dt>Last error</dt><dd>2026-12-19T10:15:00Z (status 503)</dd>");
+  });
+
+  it("a walk state of another version has no final events, so its ended events are due", async () => {
+    const { s2026, s2025 } = await page({
+      "opr:2026:walk": { listLoadedAt: NOW, events: { A: event(), B: event() } },
+      "opr:2025:walk": { version: OPR_WALK_VERSION, listLoadedAt: NOW, events: { A: event(), B: event() } },
+    });
+    expect(status(s2026)).toBe("walking");
+    expect(s2026).toContain("<dt>Events final</dt><dd>0</dd>");
+    expect(s2026).toContain("<dt>Due events left</dt><dd>2</dd>");
+    expect(status(s2025)).toBe("complete");
+    expect(s2025).toContain("<dt>Events final</dt><dd>2</dd>");
   });
 
   it("reads each season in config(env).seasons", async () => {

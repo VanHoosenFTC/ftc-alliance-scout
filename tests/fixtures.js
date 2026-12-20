@@ -6,7 +6,7 @@ import { ApiError } from "../src/ftc.js";
 export const TODAY = "2026-12-18";
 
 export function match(red, blue, redScore, blueScore,
-  { level = "QUALIFICATION", posted = true, description = null, matchNumber = null } = {}) {
+  { level = "QUALIFICATION", posted = true, description = null, matchNumber = null, fouls = [0, 0] } = {}) {
   const teams = red.map((t, i) => ({ teamNumber: t, station: `Red${i + 1}` }))
     .concat(blue.map((t, i) => ({ teamNumber: t, station: `Blue${i + 1}` })));
   return {
@@ -15,6 +15,8 @@ export function match(red, blue, redScore, blueScore,
     matchNumber,
     scoreRedFinal: redScore,
     scoreBlueFinal: blueScore,
+    scoreRedFoul: fouls[0], // the points red's fouls gave blue, part of scoreBlueFinal
+    scoreBlueFoul: fouls[1],
     postResultTime: posted ? "2026-11-01T10:00:00" : null,
     actualStartTime: null,
     teams,
