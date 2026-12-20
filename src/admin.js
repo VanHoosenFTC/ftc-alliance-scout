@@ -2,7 +2,7 @@
 // It never calls the FTC API and never writes to KV.
 
 import { MAX_OUTBOUND, config } from "./ftc.js";
-import { OPR_EVENT_LIST_REFRESH, dueEvents, isComplete, oprKey, oprWalkKey } from "./opr.js";
+import { OPR_EVENT_LIST_REFRESH, dueEvents, isComplete, isFinal, oprKey, oprWalkKey } from "./opr.js";
 import { todayUtc } from "./summary.js";
 import { TEAM_LIST_REFRESH, listKey, walkKey } from "./teams.js";
 
@@ -118,7 +118,7 @@ function oprBlock(season, walkRead, rankRead, now, today) {
   return block(`Season ${season}`, status, [
     keyRow(walkRead),
     keyRow(rankRead),
-    ["Events final", count((e) => e.final)],
+    ["Events final", count((e) => isFinal(walk, e))],
     ["Events fetched", count((e) => e.fetchedAt !== null)],
     ["Events listed", count(() => true)],
     ["Due events left", walk ? due.length : "—"],

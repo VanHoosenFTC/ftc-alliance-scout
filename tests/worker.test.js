@@ -5,6 +5,7 @@ import { TEAM_LIST_REFRESH, trimTeam } from "../src/teams.js";
 import {
   EVENT_PAST, FakeKV, MATCHES, fakeApi, pagedTeams, scheduled, serveUpstream, team,
 } from "./fixtures.js";
+import { OPR_WALK_VERSION } from "../src/opr.js";
 import { eventSummary } from "../src/summary.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
@@ -47,7 +48,7 @@ const teamListKv = (teams, loadedAt = 1) =>
 
 /** A complete OPR walk for every season, so the OPR walk makes no calls and no writes. */
 const OPR_IDLE = Object.fromEntries([2026, 2025, 2024].map((season) => [`opr:${season}:walk`, JSON.stringify({
-  listLoadedAt: 0,
+  version: OPR_WALK_VERSION, listLoadedAt: 0,
   events: { DONE: { dateStart: "2020-01-01", dateEnd: "2020-01-01", fetchedAt: 1, final: true, oprs: [] } },
 })]));
 
@@ -879,7 +880,7 @@ describe("admin view", () => {
   const populated = () => new FakeKV({
     "teams:2026:walk": JSON.stringify({ startedAt: NOW - 1_200_000, nextPage: 81, pageTotal: 120,
       teams: Array.from({ length: 1600 }, (_, i) => ({ number: i })), lastRun: run({ pages: 40 }), lastError: null }),
-    "opr:2026:walk": JSON.stringify({ listLoadedAt: NOW - 600_000, events: {
+    "opr:2026:walk": JSON.stringify({ version: OPR_WALK_VERSION, listLoadedAt: NOW - 600_000, events: {
       A: { dateStart: "2026-10-01", dateEnd: "2026-10-01", fetchedAt: 1, final: true, oprs: [] },
       B: { dateStart: "2026-10-02", dateEnd: "2026-10-02", fetchedAt: 2, final: false, oprs: [] },
       C: { dateStart: "2026-10-03", dateEnd: "2026-10-03", fetchedAt: null, final: false, oprs: [] },
