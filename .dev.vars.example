@@ -5,3 +5,6 @@ FTC_API_TOKEN=your-authorization-key
 FTC_SEASON=2026
 CACHE_TTL=120
 CACHE_TTL_FINAL=86400
+# Hidden admin view of the background walks at /api/<ADMIN_PATH>. Empty disables it; use a long,
+# URL-safe random string (letters, digits, - and _), and keep it secret.
+ADMIN_PATH=

@@ -96,15 +96,17 @@ export function team(number, short = null, full = null, extra = {}) {
   };
 }
 
-/** A fake ftcGet serving `pages` (a list of team lists) as the teams endpoint. */
+/** A fake ftcGet serving `pages` (a list of team lists) as the teams endpoint; remaining() counts down per call. */
 export function pagedTeams(pages, pageTotal) {
-  return vi.fn(async (path, params) => {
+  const api = vi.fn(async (path, params) => {
     if (!path.endsWith("/teams")) throw new Error(`unexpected path ${path}`);
     const n = params.page;
     const data = { teams: n <= pages.length ? pages[n - 1] : [], pageCurrent: n };
     if (pageTotal !== undefined) data.pageTotal = pageTotal;
     return data;
   });
+  api.remaining = () => 50 - api.mock.calls.length;
+  return api;
 }
 
 /**

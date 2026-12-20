@@ -558,9 +558,17 @@ describe("scheduled team-list walk", () => {
       perRun.push(fetch.mock.calls.length - before);
       if (run < 3) {
         expect(kv.store.get("teams:2026")).toBe(old);
-        expect((await kv.get("teams:2026:walk", "json")).nextPage).toBe(run * 40 + 1);
+        const walk = await kv.get("teams:2026:walk", "json");
+        expect(walk.nextPage).toBe(run * 40 + 1);
+        expect(walk.lastRun).toMatchObject({ status: "partial", pages: 40, ftcCalls: 40, rateLimited: 0, ftcErrors: 0,
+          subrequests: 40, kvWrites: 1 });
+        expect(walk.lastError).toBeNull();
       }
     }
+    expect(kv.writes.map(([op, key]) => [op, key])).toEqual([["put", "teams:2026:walk"], ["put", "teams:2026:walk"],
+      ["put", "teams:2026"], ["delete", "teams:2026:walk"]]); // as many writes as before lastRun was stored
+    expect((await kv.get("teams:2026", "json")).lastRun).toMatchObject({ status: "complete", pages: 20,
+      ftcCalls: 20, subrequests: 20, kvWrites: 2 });
     expect(perRun).toEqual([40, 40, 20]);
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(
       Array.from({ length: 100 }, (_, i) => `${API_BASE}/2026/teams?page=${i + 1}`));
@@ -587,42 +595,54 @@ describe("scheduled team-list walk", () => {
     expect(kv.store.has("teams:2026:walk")).toBe(false);
   });
 
-  it("a mid-walk FTC error leaves the complete list byte-for-byte unchanged; the next run resumes", async () => {
-    const ok = pagedTeams(pages100, 100);
-    let failPage = 60;
-    const fetch = serveUpstream(async (path, params) => {
-      if (params.page === failPage) throw new ApiError(500, "boom");
-      return ok(path, params);
+  it("a mid-walk 429 writes the walk key once with the pre-run cursor; the next run resumes and keeps lastError",
+    async () => {
+      const ok = pagedTeams(pages100, 100);
+      let failPage = 60;
+      const fetch = serveUpstream(async (path, params) => {
+        if (params.page === failPage) throw new ApiError(429, "boom");
+        return ok(path, params);
+      });
+      const kv = staleList();
+      const old = kv.store.get("teams:2026");
+      const e = env({ TEAM_LIST: kv });
+      await runScheduled(e); // pages 1-40, cursor saved
+      const cursor = await kv.get("teams:2026:walk", "json");
+      const writes = kv.writes.length;
+      await runScheduled(e); // pages 41-60, fails on 60
+      expect(kv.writes.slice(writes).map(([op, key]) => [op, key])).toEqual([["put", "teams:2026:walk"]]);
+      const failed = await kv.get("teams:2026:walk", "json");
+      expect(failed).toMatchObject({ startedAt: cursor.startedAt, nextPage: 41, pageTotal: 100, teams: cursor.teams });
+      expect(failed.lastRun).toMatchObject({ status: "error", pages: 20, ftcCalls: 20, rateLimited: 1, ftcErrors: 0,
+        subrequests: 20, kvWrites: 1 });
+      expect(failed.lastError).toEqual({ at: failed.lastRun.finishedAt, status: 429 });
+      expect(kv.store.get("teams:2026:walk")).not.toContain("boom");
+      expect(kv.store.get("teams:2026")).toBe(old);
+
+      failPage = null;
+      fetch.mockClear();
+      await runScheduled(e); // resumes at 41
+      expect(fetch.mock.calls[0][0]).toBe(`${API_BASE}/2026/teams?page=41`);
+      expect(await kv.get("teams:2026:walk", "json")).toMatchObject({ nextPage: 81, lastRun: { status: "partial" },
+        lastError: failed.lastError });
+      await runScheduled(e);
+      const list = await kv.get("teams:2026", "json");
+      expect(list.teams).toHaveLength(100);
+      expect(list.lastError).toEqual(failed.lastError);
+      const lines = teamListLines();
+      expect(lines.map((l) => [l.status, l.error])).toEqual([["partial", null], ["error", 429], ["partial", null],
+        ["complete", null]]);
+      expect(lines[1]).toMatchObject({ pages: 20, nextPage: 41, pageTotal: 100, teams: 40 });
+      expect(JSON.stringify(lines)).not.toContain("boom");
     });
-    const kv = staleList();
-    const old = kv.store.get("teams:2026");
-    const e = env({ TEAM_LIST: kv });
-    await runScheduled(e); // pages 1-40, cursor saved
-    const cursor = kv.store.get("teams:2026:walk");
-    const writes = kv.writes.length;
-    await runScheduled(e); // pages 41-60, fails on 60
-    expect(kv.writes).toHaveLength(writes);
-    expect(kv.store.get("teams:2026:walk")).toBe(cursor);
-    expect(kv.store.get("teams:2026")).toBe(old);
 
-    failPage = null;
-    fetch.mockClear();
-    await runScheduled(e); // resumes at 41
-    expect(fetch.mock.calls[0][0]).toBe(`${API_BASE}/2026/teams?page=41`);
-    await runScheduled(e);
-    expect((await kv.get("teams:2026", "json")).teams).toHaveLength(100);
-    const lines = teamListLines();
-    expect(lines.map((l) => [l.status, l.error])).toEqual([["partial", null], ["error", 500], ["partial", null],
-      ["complete", null]]);
-    expect(lines[1]).toMatchObject({ pages: 20, nextPage: 41, pageTotal: 100, teams: 40 });
-    expect(JSON.stringify(lines)).not.toContain("boom");
-  });
-
-  it("missing credentials write nothing", async () => {
+  it("missing credentials write only the walk's start state with the error", async () => {
     const fetch = noUpstream();
     const kv = staleList();
     await runScheduled(env({ FTC_API_USERNAME: "", FTC_API_TOKEN: "", TEAM_LIST: kv }));
-    expect(kv.writes).toEqual([]);
+    expect(kv.writes.map(([op, key]) => [op, key])).toEqual([["put", "teams:2026:walk"]]);
+    expect(await kv.get("teams:2026:walk", "json")).toMatchObject({ nextPage: 1, pageTotal: null, teams: [],
+      lastRun: { status: "error", pages: 1, ftcCalls: 0, subrequests: 0 }, lastError: { status: 503 } });
     expect(fetch).not.toHaveBeenCalled();
     expect(teamListLines()[0]).toMatchObject({ status: "error", error: 503, pages: 1 }); // the attempt counts
   });
@@ -764,6 +784,10 @@ describe("season OPR rank", () => {
     expect(urls.filter((u) => u.includes("/teams?"))).toHaveLength(40);
     expect(urls.filter((u) => u.includes("/matches/"))).toHaveLength(9);
     expect(logLines()[1]).toMatchObject({ task: "opr-rank", status: "partial", events: 9, eventsLeft: 11 });
+    expect((await kv.get("teams:2026:walk", "json")).lastRun).toMatchObject({ ftcCalls: 40, subrequests: 40 });
+    // the OPR walk counts only its own calls, but its subrequests include the team-list walk's
+    expect((await kv.get("opr:2026:walk", "json")).lastRun).toMatchObject({ status: "partial", events: 9,
+      ftcCalls: 10, subrequests: 50, kvWrites: 2 });
 
     fetch.mockClear();
     await runScheduled(env({ TEAM_LIST: kv })); // team list: 40 more pages; OPR: 10 events, no list call
@@ -780,5 +804,165 @@ describe("season OPR rank", () => {
       ["opr-rank", "error", 503], ["team-list", "error", null], ["opr-rank", "error", null]]);
     expect(lines[1]).toMatchObject({ season: null, events: 0 });
     expect(JSON.stringify(lines)).not.toContain("kv down");
+  });
+});
+
+describe("admin view", () => {
+  const ADMIN = "test-admin-xyz";
+  const NOW = Date.UTC(2026, 11, 19, 10, 15, 0); // 2026-12-19T10:15:00Z
+  const READABLE = ["teams:2026:walk", "teams:2026", "opr:2026:walk", "opr:2026", "opr:2025:walk", "opr:2025",
+    "opr:2024:walk", "opr:2024"];
+  const run = (over) => ({ startedAt: NOW - 600_000, finishedAt: NOW - 590_000, ms: 10_000, status: "partial",
+    ftcCalls: 40, rateLimited: 0, ftcErrors: 0, subrequests: 40, kvWrites: 1, ...over });
+  const populated = () => new FakeKV({
+    "teams:2026:walk": JSON.stringify({ startedAt: NOW - 1_200_000, nextPage: 81, pageTotal: 120,
+      teams: Array.from({ length: 1600 }, (_, i) => ({ number: i })), lastRun: run({ pages: 40 }), lastError: null }),
+    "opr:2026:walk": JSON.stringify({ listLoadedAt: NOW - 600_000, events: {
+      A: { dateStart: "2026-10-01", dateEnd: "2026-10-01", fetchedAt: 1, final: true, oprs: [] },
+      B: { dateStart: "2026-10-02", dateEnd: "2026-10-02", fetchedAt: 2, final: false, oprs: [] },
+      C: { dateStart: "2026-10-03", dateEnd: "2026-10-03", fetchedAt: null, final: false, oprs: [] },
+      D: { dateStart: "2099-01-01", dateEnd: "2099-01-01", fetchedAt: null, final: false, oprs: [] },
+    }, lastRun: run({ events: 10, ftcCalls: 11, subrequests: 50, kvWrites: 2, rateLimited: 1, ftcErrors: 2 }),
+    lastError: { at: NOW - 3_600_000, status: 429 } }),
+    "opr:2026": JSON.stringify({ season: 2026, updatedAt: NOW - 590_000, teams: [[1, 9, "A"], [2, 8, "A"],
+      [3, 7, "B"]] }),
+  });
+
+  async function send(path, e, method = "GET") {
+    const r = await worker.fetch(new Request(`http://localhost${path}`, { method }), e, { waitUntil: () => {} });
+    return { status: r.status, headers: r.headers, ctype: r.headers.get("Content-Type"), body: await r.text() };
+  }
+
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+  });
+
+  it("is off with ADMIN_PATH unset or empty: the path is an ordinary unknown /api route", async () => {
+    for (const e of [env({ TEAM_LIST: populated() }), env({ ADMIN_PATH: "", TEAM_LIST: populated() })]) {
+      const nope = await send("/api/nope", e);
+      for (const path of [`/api/${ADMIN}`, "/api/", "/api/undefined"]) {
+        const r = await send(path, e);
+        expect([r.status, r.ctype, r.body]).toEqual([404, nope.ctype, nope.body]);
+        expect(r.headers.get("Cache-Control")).toBe(nope.headers.get("Cache-Control"));
+      }
+      expect(e.TEAM_LIST.reads).toEqual([]);
+    }
+  });
+
+  it("anything but a GET of exactly /api/<ADMIN_PATH> is an ordinary request", async () => {
+    const e = env({ ADMIN_PATH: ADMIN, TEAM_LIST: populated() });
+    const nope = await send("/api/nope", e);
+    for (const [path, method] of [[`/api/${ADMIN.slice(0, -1)}`, "GET"], [`/api/${ADMIN}/extra`, "GET"],
+      [`/api/${ADMIN}/`, "GET"], [`/api/${ADMIN}z`, "GET"], [`/api/${ADMIN}`, "POST"]]) {
+      const r = await send(path, e, method);
+      expect([path, method, r.status, r.ctype, r.body]).toEqual([path, method, 404, nope.ctype, nope.body]);
+    }
+    expect(e.TEAM_LIST.reads).toEqual([]);
+    const lines = logLines();
+    expect(lines.map((l) => [l.route, l.status])).toEqual([["/api/nope", 404], ["/api/test-admin-xy", 404],
+      ...Array(4).fill(["(redacted)", 404])]); // the near misses that contain the secret aren't logged by path
+    expect(JSON.stringify(lines)).not.toContain(ADMIN);
+    const asset = await send(`/${ADMIN}`, e);
+    expect(asset.body).toBe(`asset /${ADMIN}`);
+    expect(e.ASSETS.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("serves a no-store, noindex HTML page with no script, and logs only route admin", async () => {
+    const e = env({ ADMIN_PATH: ADMIN, TEAM_LIST: populated() });
+    const r = await send(`/api/${ADMIN}`, e);
+    expect(r.status).toBe(200);
+    expect(r.ctype).toBe("text/html; charset=utf-8");
+    expect(r.headers.get("Cache-Control")).toBe("no-store");
+    expect(r.headers.get("X-Robots-Tag")).toBe("noindex");
+    expect(r.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(r.body).toContain('<meta name="robots" content="noindex">');
+    expect(r.body).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">');
+    expect(r.body).toContain('<link rel="stylesheet" href="/styles.css">');
+    expect(r.body).toMatch(/^<!doctype html>/);
+    expect(r.body).toContain("<main");
+    expect(r.body).toContain('class="card admin-section"');
+    expect(r.body).not.toContain("<script");
+    expect(r.body).not.toContain(ADMIN);
+    expect(JSON.stringify([...r.headers])).not.toContain(ADMIN);
+
+    const logs = [...console.log.mock.calls, ...console.warn.mock.calls].map((args) => args.join(" "));
+    expect(logs).toHaveLength(1);
+    expect(JSON.parse(logs[0])).toEqual({ route: "admin", status: 200, totalMs: 0 });
+    expect(logs.join("\n")).toContain('"route":"admin"');
+    expect(logs.join("\n")).not.toContain(ADMIN);
+  });
+
+  it("makes no fetch and no KV writes, and reads each of the 8 keys at most once", async () => {
+    const kv = populated();
+    const r = await send(`/api/${ADMIN}`, env({ ADMIN_PATH: ADMIN, TEAM_LIST: kv }));
+    expect(r.status).toBe(200);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(kv.writes).toEqual([]);
+    expect(new Set(kv.reads).size).toBe(kv.reads.length);
+    for (const key of kv.reads) expect(READABLE).toContain(key);
+    expect(kv.reads).toHaveLength(8);
+  });
+
+  it("an empty KV shows every walk and season as not started", async () => {
+    const { status, body } = await send(`/api/${ADMIN}`, env({ ADMIN_PATH: ADMIN, TEAM_LIST: new FakeKV() }));
+    expect(status).toBe(200);
+    expect(body.match(/admin-status">not started</g)).toHaveLength(4);
+    for (const season of [2026, 2025, 2024]) expect(body).toContain(`<dt>opr:${season}:walk</dt><dd>no data</dd>`);
+    expect(body).not.toContain("read failed");
+  });
+
+  it("a missing binding is a 200 naming TEAM_LIST, and a failed read shows only that key as read failed", async () => {
+    let { status, body } = await send(`/api/${ADMIN}`, env({ ADMIN_PATH: ADMIN }));
+    expect(status).toBe(200);
+    expect(body).toContain('<p class="admin-error">The TEAM_LIST KV binding is missing');
+
+    const kv = populated();
+    const get = kv.get.bind(kv);
+    kv.get = vi.fn(async (key, type) => {
+      if (key === "opr:2026") throw new Error("kv down");
+      return get(key, type);
+    });
+    ({ status, body } = await send(`/api/${ADMIN}`, env({ ADMIN_PATH: ADMIN, TEAM_LIST: kv })));
+    expect(status).toBe(200);
+    expect(body).toContain("<dt>opr:2026</dt><dd>read failed</dd>");
+    expect(body.match(/read failed/g)).toHaveLength(1);
+    expect(body).toContain("<dt>Pages done</dt><dd>80 of 120</dd>");
+    expect(body).not.toContain("kv down");
+  });
+
+  it("shows the walks' progress, estimates and last-run numbers", async () => {
+    const { body } = await send(`/api/${ADMIN}`, env({ ADMIN_PATH: ADMIN, TEAM_LIST: populated() }));
+    const [teamList, opr] = body.split("<h2>OPR ranks</h2>");
+    for (const row of ["<dt>teams:2026:walk</dt><dd>stored</dd>", "<dt>teams:2026</dt><dd>no data</dd>",
+      "<dt>Pages done</dt><dd>80 of 120</dd>", "<dt>Teams collected</dt><dd>1600</dd>",
+      "<dt>Teams in list</dt><dd>—</dd>", "<dt>Next refresh</dt><dd>2026-12-19T10:20:00Z</dd>",
+      "<dt>Estimated time to finish</dt><dd>1 run (about 10 min)</dd>", "<dt>Last error</dt><dd>none</dd>",
+      "<dt>Last run</dt><dd>2026-12-19T10:05:00Z</dd>", "<dt>Run time</dt><dd>10000 ms</dd>",
+      "<dt>Subrequests</dt><dd>40 of 50</dd>", "<dt>FTC calls</dt><dd>40</dd>", "<dt>Pages fetched</dt><dd>40</dd>",
+      "<dt>KV writes</dt><dd>1</dd>"]) {
+      expect(teamList).toContain(row);
+    }
+    expect(teamList).toContain('admin-status">walking<');
+    const season2026 = opr.split("Season 2025")[0];
+    expect(season2026).toContain('admin-status">walking<');
+    for (const row of ["<dt>Events final</dt><dd>1</dd>", "<dt>Events fetched</dt><dd>2</dd>",
+      "<dt>Events listed</dt><dd>4</dd>", "<dt>Due events left</dt><dd>2</dd>", "<dt>Teams ranked</dt><dd>3</dd>",
+      "<dt>Event list loaded</dt><dd>2026-12-19T10:05:00Z</dd>", "<dt>Ranks updated</dt><dd>2026-12-19T10:05:10Z</dd>",
+      "<dt>Next refresh</dt><dd>2026-12-19T10:20:00Z</dd>",
+      "<dt>Estimated time to finish</dt><dd>1 run (about 10 min)</dd>",
+      "<dt>Last error</dt><dd>2026-12-19T09:15:00Z (status 429)</dd>", "<dt>Subrequests</dt><dd>50 of 50</dd>",
+      "<dt>FTC calls</dt><dd>11</dd>", "<dt>429s</dt><dd>1</dd>", "<dt>Other FTC errors</dt><dd>2</dd>",
+      "<dt>Events fetched (last run)</dt><dd>10</dd>", "<dt>KV writes</dt><dd>2</dd>"]) {
+      expect(season2026).toContain(row);
+    }
+  });
+
+  it("escapes every stored value", async () => {
+    const kv = new FakeKV({ "teams:2026:walk": JSON.stringify({ startedAt: 1, nextPage: "<img src=x onerror=1>",
+      pageTotal: null, teams: [], lastRun: run({ status: "<img src=x onerror=1>", pages: "\"'&" }) }) });
+    const { body } = await send(`/api/${ADMIN}`, env({ ADMIN_PATH: ADMIN, TEAM_LIST: kv }));
+    expect(body).toContain("&lt;img src=x onerror=1&gt;");
+    expect(body).toContain("&quot;&#39;&amp;");
+    expect(body).not.toContain("<img");
   });
 });

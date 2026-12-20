@@ -47,19 +47,36 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `MAX_OUTBOUND` (50): a cached call reserves 3 before it starts and gives back what
   it didn't use, below 3 left it only fetches, at 0 it throws a 503 `ApiError`, and
   `ftcGet.remaining()` returns what is left), `summary.js` holds the
-  analytics and summaries, `teams.js` the team-list walk and search, and `opr.js`
-  the OPR walk and the season rank lookup.
+  analytics and summaries, `teams.js` the team-list walk and search, `opr.js`
+  the OPR walk and the season rank lookup, and `admin.js` the hidden admin view.
   `index.js` writes one JSON log line per `/api/*` request (route, team, event,
   status, time and each FTC call; `event` is the validated code on the event route
   and `null` otherwise), plus a `console.warn` for each FTC 429, and two per
   scheduled run (`task: "team-list"`, then `task: "opr-rank"` with `season`,
   `status`, `events`, `eventsLeft`, `teams`, `error` and `ms`); it never logs
   credentials.
+  The admin view (`src/admin.js`, `adminPage(env)`) is a read-only HTML page of both
+  walks' progress at `/api/<ADMIN_PATH>`, where `ADMIN_PATH` is an optional Worker
+  secret (or `.dev.vars` entry). It is disabled when the secret is unset or empty.
+  `fetch()` serves it only for a `GET` whose pathname equals `/api/` plus the secret,
+  compared with the constant-time `safeEqual`, before any other routing; everything
+  else, the same path with another method or an extra segment included, is handled as
+  before (an unknown `/api` path is the usual 404). Its log line is
+  `{ route: "admin", status, totalMs }`, and an unknown `/api` path that contains the
+  secret is logged as `"(redacted)"`: the path and the secret never appear in logs,
+  responses or the repo. It reads at most `teams:<FTC_SEASON>:walk`,
+  `teams:<FTC_SEASON>`, and `opr:<season>:walk` and `opr:<season>` for each of
+  `config(env).seasons`, each once (8 reads by default); it never calls the FTC API
+  and writes nothing. A missing key shows as "no data" or "not started", a failed read
+  as "read failed" for that key only, and a missing binding still renders a 200. Every
+  dynamic value goes through its `esc()`, and the page has no script.
   The team-list walk: each cron run fetches up to `TEAM_PAGES_PER_RUN` (40) pages of
   `{season}/teams`, saving its cursor and trimmed teams under the KV key
   `teams:<season>:walk`, and writes the complete list to `teams:<season>` only after
   the last page. A complete list younger than `TEAM_LIST_REFRESH` (6 hours) makes
-  the run do nothing. Search reads only `teams:<season>`, never calls the FTC API,
+  the run do nothing. An FTC error writes `teams:<season>:walk` once, with the cursor
+  and teams from before the run (or a new walk's start state), so the next run
+  resumes from the same page. Search reads only `teams:<season>`, never calls the FTC API,
   and returns 503 until the first walk finishes. There is no in-memory cache.
   The OPR walk (`opr.js`) runs on the same cron after the team-list walk, with the
   same FTC client, so the two walks together never make more than `MAX_OUTBOUND`
@@ -77,7 +94,16 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   kept for good), and each team's best OPR under `opr:<season>`
   (`{ season, updatedAt, teams: [[number, bestOpr, code], ...] }`, best first). A run
   makes at most 2 KV writes and none when it has nothing to do; an FTC error writes
-  nothing. `/api/team/:n/summary` adds a top-level `oprRank`
+  only that season's walk key, once, with the state from before the run (or
+  `{ listLoadedAt: null, events: {} }`, which still loads the list next run).
+  Each walk run that writes KV stores `lastRun` (`{ startedAt, finishedAt, ms, status,
+  pages | events, ftcCalls, rateLimited, ftcErrors, subrequests, kvWrites }`, from
+  `runRecord` in `teams.js`) and `lastError` (`{ at, status }` or `null`, carried
+  forward until a newer error) inside the object it writes: the team-list walk key, or
+  `teams:<season>` on its final run, and the OPR walk key. `runScheduled` gives the
+  shared client a `calls` array; each walk counts only its own entries, and
+  `subrequests` (`MAX_OUTBOUND - api.remaining()`) is cumulative for the invocation.
+  No call paths or error text are stored. `/api/team/:n/summary` adds a top-level `oprRank`
   (`{ rank, of, topPercent, bestOpr, event }`, ties sharing a rank, `topPercent`
   rounded up and at least 1) from one KV read in `seasonOprRank`, or `null` when the
   key, the team or the binding is missing or the read fails; it never changes the

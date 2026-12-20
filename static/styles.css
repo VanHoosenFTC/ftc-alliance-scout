@@ -63,6 +63,21 @@ main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
 .narrow { max-width: 440px; margin: 40px auto; }
 .center { text-align: center; padding: 60px 0; }
 
+.admin-section { margin-bottom: 16px; }
+.admin-block + .admin-block { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.admin-status {
+  font-size: 12px; font-weight: 600; color: var(--muted); border: 1px solid var(--border);
+  border-radius: 999px; padding: 1px 8px; margin-left: 6px; vertical-align: middle;
+}
+.admin-status-error { color: var(--red-text); border-color: var(--red-text); }
+.admin-error { color: var(--red-text); }
+.admin-rows { margin: 0; }
+.admin-rows div {
+  display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--border);
+}
+.admin-rows dt { color: var(--muted); }
+.admin-rows dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
 .site-footer {
   max-width: 960px; margin: 0 auto; padding: 16px 16px 24px;
   border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); text-align: center;

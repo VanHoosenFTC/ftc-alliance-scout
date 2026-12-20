@@ -1,6 +1,7 @@
 // ftc-alliance-scout Worker: the /api/* routes, plus the scheduled team-list and OPR walks into KV;
 // everything else is served from static/ by Workers assets.
 
+import { adminPage, safeEqual } from "./admin.js";
 import { ApiError, config, createClient } from "./ftc.js";
 import { refreshOprRanks, seasonOprRank } from "./opr.js";
 import { teamEvent, teamInfo, teamSummary } from "./summary.js";
@@ -64,11 +65,11 @@ async function handle(url, env, ctx, calls, route, team, code) {
 }
 
 /** One scheduled run of the team-list walk, with one JSON log line; it never throws. */
-async function runTeamList(env, api) {
+async function runTeamList(env, api, calls) {
   const { season } = config(env);
   let result;
   try {
-    result = await refreshTeamList(api, env.TEAM_LIST, season);
+    result = await refreshTeamList(api, env.TEAM_LIST, season, calls);
   } catch (e) {
     result = { status: "error", pages: 0, nextPage: null, pageTotal: null, teams: 0, error: e.status ?? null };
   }
@@ -76,22 +77,32 @@ async function runTeamList(env, api) {
 }
 
 /** One scheduled run of the OPR walk, with one JSON log line; it never throws. */
-async function runOprRanks(env, api) {
+async function runOprRanks(env, api, calls) {
   const started = Date.now();
   let result;
   try {
-    result = await refreshOprRanks(api, env.TEAM_LIST, config(env).seasons);
+    result = await refreshOprRanks(api, env.TEAM_LIST, config(env).seasons, calls);
   } catch (e) {
     result = { season: null, status: "error", events: 0, eventsLeft: null, teams: null, error: e.status ?? null };
   }
   console.log(JSON.stringify({ task: "opr-rank", ...result, ms: Date.now() - started }));
 }
 
-/** The cron: both walks share one client, so together they stay within MAX_OUTBOUND subrequests. */
+/**
+ * The cron: both walks share one client, so together they stay within MAX_OUTBOUND subrequests. Its call
+ * list feeds each walk's lastRun record.
+ */
 async function runScheduled(env) {
-  const api = createClient(env);
-  await runTeamList(env, api);
-  await runOprRanks(env, api);
+  const calls = [];
+  const api = createClient(env, undefined, calls);
+  await runTeamList(env, api, calls);
+  await runOprRanks(env, api, calls);
+}
+
+/** The hidden admin view: a GET of exactly /api/<ADMIN_PATH>, and only when the secret is set. */
+function isAdmin(request, url, env) {
+  return typeof env.ADMIN_PATH === "string" && env.ADMIN_PATH !== "" && request.method === "GET"
+    && safeEqual(url.pathname, `/api/${env.ADMIN_PATH}`);
 }
 
 export default {
@@ -103,6 +114,12 @@ export default {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     const started = Date.now();
+    if (isAdmin(request, url, env)) {
+      const response = await adminPage(env);
+      // a fixed route name: the path is the secret, so it is never logged
+      console.log(JSON.stringify({ route: "admin", status: response.status, totalMs: Date.now() - started }));
+      return response;
+    }
     const { route, team, code } = matchRoute(url.pathname);
     const calls = []; // this request's FTC calls, for its log line
     let response;
@@ -113,8 +130,10 @@ export default {
       else response = json(500, { error: `Server error: ${e.message}` });
     }
 
-    // One JSON line per request for Workers Logs: no credentials, query strings or error text
-    const name = route ?? url.pathname;
+    // One JSON line per request for Workers Logs: no credentials, query strings or error text, and no
+    // unknown path that contains the admin secret (another method on it, or it plus a segment)
+    const secret = Boolean(env.ADMIN_PATH) && url.pathname.includes(env.ADMIN_PATH);
+    const name = route ?? (secret ? "(redacted)" : url.pathname);
     for (const call of calls.filter((c) => c.status === 429)) {
       console.warn(JSON.stringify({ msg: "FTC API rate limited (429)", route: name, path: call.path }));
     }

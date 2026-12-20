@@ -1,7 +1,7 @@
 // The season's team list: a scheduled walk of {season}/teams into Workers KV, and the team search
 // over the stored list. Search reads KV only and never calls the FTC API.
 
-import { ApiError } from "./ftc.js";
+import { ApiError, MAX_OUTBOUND } from "./ftc.js";
 
 export const TEAM_PAGES_PER_RUN = 40; // FTC page fetches per scheduled run, under the 50-subrequest limit
 export const TEAM_LIST_REFRESH = 21600; // seconds; a complete list older than this is walked again
@@ -9,6 +9,7 @@ export const TEAM_SEARCH_LIMIT = 10;
 
 export const listKey = (season) => `teams:${season}`; // { loadedAt, teams }: the complete list
 export const walkKey = (season) => `teams:${season}:walk`; // { startedAt, nextPage, pageTotal, teams }
+// Both keys also hold lastRun (the run record of the walk run that wrote them) and lastError ({ at, status } or null)
 
 export function requireKv(kv) {
   if (!kv) throw new ApiError(503, "The TEAM_LIST KV binding is missing. Add it to wrangler.toml.");
@@ -29,19 +30,42 @@ export function trimTeam(t) {
 }
 
 /**
+ * A walk run's lastRun record. `work` is { pages } or { events }; the FTC call counts cover only the entries
+ * pushed onto `calls` from index `from` on, and subrequests is what the client has used so far.
+ */
+export function runRecord(api, calls, from, startedAt, status, work, kvWrites) {
+  const own = calls.slice(from);
+  const finishedAt = Date.now();
+  return {
+    startedAt, finishedAt, ms: finishedAt - startedAt, status, ...work,
+    ftcCalls: own.length,
+    rateLimited: own.filter((c) => c.status === 429).length,
+    ftcErrors: own.filter((c) => c.status !== 429 && !(c.status >= 200 && c.status < 300)).length,
+    subrequests: MAX_OUTBOUND - api.remaining(),
+    kvWrites,
+  };
+}
+
+/**
  * One scheduled run: continues the saved walk (or starts one when the list is missing or stale) for
  * up to TEAM_PAGES_PER_RUN pages. Saves the cursor while unfinished and writes the complete list only
- * after the last page. An FTC error writes nothing. Returns the run's log fields.
+ * after the last page. An FTC error writes only the walk key, with its cursor and teams as they were before
+ * the run. Every write carries lastRun and lastError; `calls` is the client's call list. Returns the run's
+ * log fields.
  */
-export async function refreshTeamList(api, kv, season) {
+export async function refreshTeamList(api, kv, season, calls) {
   requireKv(kv);
+  const startedAt = Date.now();
+  const from = calls.length;
   const saved = await kv.get(walkKey(season), "json");
+  let lastError = saved?.lastError ?? null;
   if (!saved) {
     const list = await kv.get(listKey(season), "json");
     if (list && Date.now() - list.loadedAt < TEAM_LIST_REFRESH * 1000) {
       return { status: "fresh", pages: 0, nextPage: null, pageTotal: null, teams: list.teams.length,
         error: null };
     }
+    lastError = list?.lastError ?? null;
   }
   const walk = saved ?? { startedAt: Date.now(), nextPage: 1, pageTotal: null, teams: [] };
   const cursor = { nextPage: walk.nextPage, pageTotal: walk.pageTotal, teams: walk.teams.length };
@@ -60,17 +84,26 @@ export async function refreshTeamList(api, kv, season) {
     }
   } catch (e) {
     if (!(e instanceof ApiError)) throw e;
+    const lastRun = runRecord(api, calls, from, startedAt, "error", { pages }, 1);
+    await kv.put(walkKey(season), JSON.stringify({ startedAt: walk.startedAt, nextPage: cursor.nextPage,
+      pageTotal: cursor.pageTotal, teams: walk.teams.slice(0, cursor.teams), lastRun,
+      lastError: { at: lastRun.finishedAt, status: e.status ?? null } }));
     return { status: "error", pages, ...cursor, error: e.status }; // the saved cursor is unchanged
   }
 
   if (!done) {
+    walk.lastRun = runRecord(api, calls, from, startedAt, "partial", { pages }, 1);
+    walk.lastError = lastError;
     await kv.put(walkKey(season), JSON.stringify(walk));
     return { status: "partial", pages, nextPage: walk.nextPage, pageTotal: walk.pageTotal,
       teams: walk.teams.length, error: null };
   }
   const seen = new Set();
   const teams = walk.teams.filter((t) => !seen.has(t.number) && seen.add(t.number));
-  if (teams.length) await kv.put(listKey(season), JSON.stringify({ loadedAt: Date.now(), teams }));
+  if (teams.length) {
+    const lastRun = runRecord(api, calls, from, startedAt, "complete", { pages }, 2);
+    await kv.put(listKey(season), JSON.stringify({ loadedAt: Date.now(), teams, lastRun, lastError }));
+  }
   await kv.delete(walkKey(season));
   return { status: "complete", pages, nextPage: null, pageTotal: walk.pageTotal, teams: teams.length,
     error: null };
