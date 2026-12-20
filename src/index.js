@@ -3,7 +3,7 @@
 
 import { ApiError, config, createClient } from "./ftc.js";
 import { refreshOprRanks, seasonOprRank } from "./opr.js";
-import { teamInfo, teamSummary } from "./summary.js";
+import { teamEvent, teamInfo, teamSummary } from "./summary.js";
 import { refreshTeamList, searchTeams } from "./teams.js";
 
 function json(status, payload) {
@@ -18,18 +18,22 @@ const ROUTES = [
   ["/api/teams/search", /^\/api\/teams\/search$/],
   ["/api/team/:n", /^\/api\/team\/(\d+)$/],
   ["/api/team/:n/summary", /^\/api\/team\/(\d+)\/summary$/],
+  // Any non-empty segment, so that a bad event code reaches validation in handle()
+  ["/api/team/:n/event/:code", /^\/api\/team\/(\d+)\/event\/([^/]+)$/],
 ];
 
-/** The route pattern and team number for a pathname; route is null when nothing matches. */
+const EVENT_CODE = /^[A-Za-z0-9]{1,16}$/;
+
+/** The route pattern, team number and raw event code for a pathname; route is null when nothing matches. */
 function matchRoute(path) {
   for (const [route, re] of ROUTES) {
     const m = re.exec(path);
-    if (m) return { route, team: m[1] === undefined ? null : Number(m[1]) };
+    if (m) return { route, team: m[1] === undefined ? null : Number(m[1]), code: m[2] ?? null };
   }
-  return { route: null, team: null };
+  return { route: null, team: null, code: null };
 }
 
-async function handle(url, env, ctx, calls, route, team) {
+async function handle(url, env, ctx, calls, route, team, code) {
   const cfg = config(env);
   const param = url.searchParams.get("season");
   if (param !== null && !/^[0-9]+$/.test(param)) {
@@ -39,6 +43,8 @@ async function handle(url, env, ctx, calls, route, team) {
   if (!cfg.seasons.includes(season)) {
     return json(400, { error: `Unsupported season: must be one of ${cfg.seasons.join(", ")}.` });
   }
+
+  if (code !== null && !EVENT_CODE.test(code)) return json(400, { error: "Invalid event code." });
 
   if (route === "/api/config") {
     return json(200, { season: cfg.season, seasons: cfg.seasons, configured: cfg.configured });
@@ -53,6 +59,7 @@ async function handle(url, env, ctx, calls, route, team) {
       seasonOprRank(env.TEAM_LIST, season, team)]);
     return json(200, { ...summary, oprRank });
   }
+  if (route === "/api/team/:n/event/:code") return json(200, await teamEvent(api, season, team, code));
   return json(404, { error: "Not found" });
 }
 
@@ -96,11 +103,11 @@ export default {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     const started = Date.now();
-    const { route, team } = matchRoute(url.pathname);
+    const { route, team, code } = matchRoute(url.pathname);
     const calls = []; // this request's FTC calls, for its log line
     let response;
     try {
-      response = await handle(url, env, ctx, calls, route, team);
+      response = await handle(url, env, ctx, calls, route, team, code);
     } catch (e) {
       if (e instanceof ApiError) response = json(e.status, { error: e.message });
       else response = json(500, { error: `Server error: ${e.message}` });
@@ -114,6 +121,7 @@ export default {
     console.log(JSON.stringify({
       route: name,
       team,
+      event: code !== null && EVENT_CODE.test(code) ? code : null,
       status: response.status,
       totalMs: Date.now() - started,
       ftc: calls,

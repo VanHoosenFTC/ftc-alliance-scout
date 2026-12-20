@@ -1,9 +1,7 @@
 // Analytics and team summaries. `api` is an ftcGet(path, params, opts) function from createClient.
 
-import { ApiError, MAX_OUTBOUND } from "./ftc.js";
+import { ApiError } from "./ftc.js";
 
-// Worst-case subrequests for one event's stats: 3 per call (cache match, fetch, put)
-const EVENT_COST = { live: 12, completed: 9 };
 const get = (obj, key) => obj[key] ?? null;
 export const round2 = (x) => Number(x.toFixed(2));
 const isQual = (m) => ["QUALIFICATION", "QUAL"].includes((m.tournamentLevel || "").toUpperCase());
@@ -101,8 +99,8 @@ export function eventStatus(ev, today) {
   return "live";
 }
 
-/** The event fields with empty stats: how upcoming (and over-budget) events are returned. */
-function eventBase(ev, status) {
+/** The event's detail fields and status: how the summary lists each event. */
+function eventDetails(ev, status) {
   return {
     code: ev.code,
     name: get(ev, "name"),
@@ -115,6 +113,13 @@ function eventBase(ev, status) {
     stateprov: get(ev, "stateprov"),
     country: get(ev, "country"),
     status,
+  };
+}
+
+/** The event fields with empty stats: how the event route returns an upcoming event. */
+function eventBase(ev, status) {
+  return {
+    ...eventDetails(ev, status),
     record: null,
     rank: null,
     teamCount: null,
@@ -277,47 +282,6 @@ export async function teamSummary(api, season, team, today = todayUtc()) {
     return a < b ? -1 : a > b ? 1 : 0;
   });
 
-  // An event with stats costs at most 9 subrequests when completed (3 calls: matches, rankings, scores;
-  // each a cache match, fetch and put) and 12 when live (plus the schedule call). Live events are planned
-  // first, then completed ones, each group by date; batches take events in that order while their cost
-  // fits the client's remaining budget, and planning stops at the first that doesn't. Events that never
-  // fit keep their details but no stats. Upcoming events make no calls.
-  // Without api.remaining, a local worst-case count stands in (6 for the team and events calls).
-  let local = MAX_OUTBOUND - 6;
-  const remaining = typeof api.remaining === "function" ? () => api.remaining() : () => local;
-  const summaries = sorted.map((ev) => eventBase(ev, eventStatus(ev, today)));
-  const indices = summaries.map((_, i) => i);
-  const plan = [...indices.filter((i) => summaries[i].status === "live"),
-    ...indices.filter((i) => summaries[i].status === "completed")];
-  for (let next = 0; next < plan.length;) {
-    const batch = [];
-    let left = remaining();
-    while (next < plan.length && EVENT_COST[summaries[plan[next]].status] <= left) {
-      left -= EVENT_COST[summaries[plan[next]].status];
-      batch.push(plan[next++]);
-    }
-    if (!batch.length) break;
-    for (const i of batch) local -= EVENT_COST[summaries[i].status];
-    await Promise.all(batch.map(async (i) => {
-      summaries[i] = await eventSummary(api, season, sorted[i], team, today);
-    }));
-  }
-
-  let w = 0, l = 0, t = 0;
-  const oprs = [];
-  let latest = null; // the last event with a total OPR supplies the season-latest phase OPRs
-  for (const e of summaries) {
-    if (e.record) {
-      w += e.record.wins;
-      l += e.record.losses;
-      t += e.record.ties;
-    }
-    if (e.opr !== null) {
-      oprs.push(e.opr);
-      latest = e;
-    }
-  }
-
   return {
     season,
     team: {
@@ -332,16 +296,17 @@ export async function teamSummary(api, season, team, today = todayUtc()) {
       robotName: get(info, "robotName"),
       website: get(info, "website"),
     },
-    stats: {
-      record: { wins: w, losses: l, ties: t },
-      bestOpr: oprs.length ? Math.max(...oprs) : null,
-      latestOpr: oprs.length ? oprs.at(-1) : null,
-      latestAutoOpr: latest ? latest.autoOpr : null,
-      latestTeleopOpr: latest ? latest.teleopOpr : null,
-      avgOpr: oprs.length ? round2(oprs.reduce((s, x) => s + x, 0) / oprs.length) : null,
-      eventsPlayed: summaries.filter((e) => e.status !== "upcoming").length,
-      eventsUpcoming: summaries.filter((e) => e.status === "upcoming").length,
-    },
-    events: summaries,
+    events: sorted.map((ev) => eventDetails(ev, eventStatus(ev, today))),
   };
+}
+
+/**
+ * One event's entry for the team, in the eventSummary shape. The code is looked up in the team's own
+ * event list (the summary's call and cache key), so upstream paths use the server's code and dates.
+ */
+export async function teamEvent(api, season, team, code, today = todayUtc()) {
+  const events = (await api(`${season}/events`, { teamNumber: team })).events || [];
+  const ev = events.find((e) => String(e.code).toUpperCase() === code.toUpperCase());
+  if (!ev) throw new ApiError(404, `Team ${team} is not listed at event ${code} in the ${season} season.`);
+  return eventSummary(api, season, ev, team, today);
 }
