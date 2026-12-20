@@ -31,7 +31,8 @@ CACHE_TTL_FINAL = "86400" # matches and rankings of events that ended before tod
 binding = "TEAM_LIST"
 id = "79098888197f4092891d0b19f1b3bc6b"
 
-# Every 10 minutes: walk up to 40 pages of the season's team list into TEAM_LIST
+# Every 10 minutes: walk up to 40 pages of the season's team list into TEAM_LIST, then the OPR walk
+# (up to 10 events' matches) into opr:<season> keys there, sharing one 50-subrequest budget
 [triggers]
 crons = ["*/10 * * * *"]
 

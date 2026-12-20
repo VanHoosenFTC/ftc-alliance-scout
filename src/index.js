@@ -1,7 +1,8 @@
-// ftc-alliance-scout Worker: the /api/* routes, plus the scheduled team-list walk into KV;
+// ftc-alliance-scout Worker: the /api/* routes, plus the scheduled team-list and OPR walks into KV;
 // everything else is served from static/ by Workers assets.
 
 import { ApiError, config, createClient } from "./ftc.js";
+import { refreshOprRanks, seasonOprRank } from "./opr.js";
 import { teamInfo, teamSummary } from "./summary.js";
 import { refreshTeamList, searchTeams } from "./teams.js";
 
@@ -47,25 +48,48 @@ async function handle(url, env, ctx, calls, route, team) {
   }
   const api = createClient(env, ctx, calls);
   if (route === "/api/team/:n") return json(200, await teamInfo(api, season, team));
-  if (route === "/api/team/:n/summary") return json(200, await teamSummary(api, season, team));
+  if (route === "/api/team/:n/summary") {
+    const [summary, oprRank] = await Promise.all([teamSummary(api, season, team),
+      seasonOprRank(env.TEAM_LIST, season, team)]);
+    return json(200, { ...summary, oprRank });
+  }
   return json(404, { error: "Not found" });
 }
 
 /** One scheduled run of the team-list walk, with one JSON log line; it never throws. */
-async function runTeamList(env) {
+async function runTeamList(env, api) {
   const { season } = config(env);
   let result;
   try {
-    result = await refreshTeamList(createClient(env), env.TEAM_LIST, season);
+    result = await refreshTeamList(api, env.TEAM_LIST, season);
   } catch (e) {
     result = { status: "error", pages: 0, nextPage: null, pageTotal: null, teams: 0, error: e.status ?? null };
   }
   console.log(JSON.stringify({ task: "team-list", season, ...result }));
 }
 
+/** One scheduled run of the OPR walk, with one JSON log line; it never throws. */
+async function runOprRanks(env, api) {
+  const started = Date.now();
+  let result;
+  try {
+    result = await refreshOprRanks(api, env.TEAM_LIST, config(env).seasons);
+  } catch (e) {
+    result = { season: null, status: "error", events: 0, eventsLeft: null, teams: null, error: e.status ?? null };
+  }
+  console.log(JSON.stringify({ task: "opr-rank", ...result, ms: Date.now() - started }));
+}
+
+/** The cron: both walks share one client, so together they stay within MAX_OUTBOUND subrequests. */
+async function runScheduled(env) {
+  const api = createClient(env);
+  await runTeamList(env, api);
+  await runOprRanks(env, api);
+}
+
 export default {
   scheduled(event, env, ctx) {
-    ctx.waitUntil(runTeamList(env));
+    ctx.waitUntil(runScheduled(env));
   },
 
   async fetch(request, env, ctx) {

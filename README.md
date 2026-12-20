@@ -14,8 +14,9 @@ Self-scouting:
 - **Team picker** with autocomplete by team number or name. Your team is saved in
   `localStorage`, so the app opens on it next time.
 - **Top nav** with "My team" and "Alliance builder".
-- **Team page** with the season record and OPR, and an **OPR-by-event chart** with
-  labelled points.
+- **Team page** with the season record and OPR, the team's **season OPR rank** against
+  all teams (for example "OPR rank #167 of 6,236 teams · top 3%"), and an
+  **OPR-by-event chart** with labelled points.
 - **Past events**, newest first, each with the team's rank, record, OPR and match
   results. **Upcoming events** are listed too.
 - **Live events**, shown only while one is live, with the event's completed matches.
@@ -52,7 +53,22 @@ The backend in `src/` is a Cloudflare Worker, which also serves the front end in
    log shows `"status":"complete"`. This takes a few requests. Team search returns
    503 until then.
 
-Local dev keeps its KV data in `.wrangler/`. Never add `--remote` for local dev: it
+Local dev keeps its KV data in `.wrangler/`.
+
+### OPR rank schedule
+
+The same 10-minute cron runs the OPR walk after the team-list walk, sharing one FTC
+client, so the two together stay within 50 subrequests. Each run works on one season,
+newest first (2026, then 2025 and 2024): it loads the season's event list (reloaded every
+6 hours until every event is final), then fetches the matches of up to 10 events and
+computes every team's OPR at each. An event is fetched once after it has ended and then
+never again; a live event is fetched at most once an hour; upcoming events are skipped.
+Progress is kept in KV under `opr:<season>:walk`, and each team's best OPR under
+`opr:<season>`. A run makes at most 2 KV writes and a run with nothing to do makes none,
+so it stays inside the Workers free plan (no paid bindings, well under 1,000 KV writes a
+day). After a deploy, backfilling the past seasons' events takes about a day and a half
+of runs. Each run writes one JSON log line with `"task":"opr-rank"`, its `status`,
+`events`, `eventsLeft` and `ms`. Never add `--remote` for local dev: it
 runs against production resources. Without `.dev.vars`, the pages still load but team
 data (`/api/team/*`) returns 503.
 
@@ -125,6 +141,11 @@ For maintainers: run `/factory run` in Claude Code to build the labeled issues;
   scores, because the FTC API doesn't provide it. It can be negative, because it is a
   least-squares estimate. Displayed OPR numbers keep their sign, but predicted scores
   (builder and upcoming matches) and strategy notes count a negative OPR as 0.
+- **Season OPR rank** compares a team's best event OPR this season with every other
+  team's. A scheduled job computes every team's OPR at every event of the season into
+  Workers KV (`opr:<season>`), and the summary reads the team's rank from there in one KV
+  read. Teams tie when their best OPRs are equal, `top N%` rounds up, and only teams with
+  an OPR at some event are counted.
 - **Record** counts the scored qualification and playoff matches the team played; practice
   matches are left out.
 
@@ -134,7 +155,7 @@ For maintainers: run `/factory run` in Claude Code to build the labeled issues;
 |---|---|
 | `GET /api/config` | Default season, the supported `seasons`, and whether credentials are configured |
 | `GET /api/team/:num` | Team info (also checks the team is registered) |
-| `GET /api/team/:num/summary` | Team, season stats, and past, live and upcoming events with rank, record, OPR and auto/teleop OPR; a live event also lists `upcomingMatches` with predicted scores |
+| `GET /api/team/:num/summary` | Team, season stats, and past, live and upcoming events with rank, record, OPR and auto/teleop OPR; a live event also lists `upcomingMatches` with predicted scores; `oprRank` is the team's season rank by best event OPR (`{ rank, of, topPercent, bestOpr, event }`), or `null` until the scheduled job has ranked the team |
 | `GET /api/teams/search?q=` | Teams in the current season only, by number prefix or name substring; up to 10 results. Returns 503 until the scheduled job has loaded the team list for the first time |
 
 Add `?season=YYYY` to the team endpoints to use a different season. Only the supported
@@ -171,7 +192,8 @@ they use `[previews.vars]` and a separate `PREVIEW_TEAM_LIST` namespace, bound a
 `TEAM_LIST` in `[[previews.kv_namespaces]]`. Crons don't run in Previews, so that
 namespace needs a one-time copy of production's `teams:<season>` key for search to
 work. Preview FTC secrets are set in the Preview base config
-(`npx wrangler preview base-config secret`). A fork creates its own preview namespace
+(`npx wrangler preview base-config secret`). The season OPR rank is absent in Previews
+(`oprRank` is `null`) because no cron fills `opr:<season>` there. A fork creates its own preview namespace
 and replaces the `id` in `[[previews.kv_namespaces]]` with it. Never point `previews`
 at production resources.
 
@@ -196,3 +218,18 @@ right after a deploy:
 For local dev, run `npx wrangler dev --test-scheduled` without `--remote` and make the
 same `/__scheduled` requests: they fill the local KV that `wrangler dev` keeps in
 `.wrangler/`.
+
+### OPR rank schedule
+
+The same 10-minute cron runs the OPR walk after the team-list walk, sharing one FTC
+client, so the two together stay within 50 subrequests. Each run works on one season,
+newest first (2026, then 2025 and 2024): it loads the season's event list (reloaded every
+6 hours until every event is final), then fetches the matches of up to 10 events and
+computes every team's OPR at each. An event is fetched once after it has ended and then
+never again; a live event is fetched at most once an hour; upcoming events are skipped.
+Progress is kept in KV under `opr:<season>:walk`, and each team's best OPR under
+`opr:<season>`. A run makes at most 2 KV writes and a run with nothing to do makes none,
+so it stays inside the Workers free plan (no paid bindings, well under 1,000 KV writes a
+day). After a deploy, backfilling the past seasons' events takes about a day and a half
+of runs. Each run writes one JSON log line with `"task":"opr-rank"`, its `status`,
+`events`, `eventsLeft` and `ms`.

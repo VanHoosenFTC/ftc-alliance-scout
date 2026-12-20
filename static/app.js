@@ -42,6 +42,9 @@ function fmtRecord(r) {
 function fmtNum(n) {
   return n == null ? "—" : Number(n).toFixed(1);
 }
+function fmtInt(n) {
+  return Number(n).toLocaleString("en-US");
+}
 function fmtDates(start, end) {
   if (!start) return "";
   const opts = { month: "short", day: "numeric", year: "numeric" };
@@ -435,7 +438,7 @@ function oprChart(events, teamNumber) {
 
 function renderHome(d) {
   lastSummary = d;
-  const t = d.team, s = d.stats;
+  const t = d.team, s = d.stats, r = d.oprRank; // r: the season OPR rank, absent until the walk has run
   const loc = [t.city, t.stateProv, t.country].filter(Boolean).join(", ");
   const live = d.events.filter((e) => e.status === "live");
   const past = d.events.filter((e) => e.status === "completed").reverse(); // most recent first
@@ -456,7 +459,8 @@ function renderHome(d) {
       <div class="stat"><div class="label">Latest OPR</div><div class="value">${fmtNum(s.latestOpr)}</div><div class="sub">Avg ${fmtNum(s.avgOpr)}</div></div>
       <div class="stat"><div class="label">Events</div><div class="value">${s.eventsPlayed}</div><div class="sub">${s.eventsUpcoming} upcoming</div></div>
     </div>
-
+${r ? `    <div class="opr-rank">OPR rank #${esc(fmtInt(r.rank))} of ${esc(fmtInt(r.of))} teams · top ${esc(fmtInt(r.topPercent))}%</div>
+` : ""}
     <h2 class="section-title">OPR by event</h2>
     <div id="opr-chart-slot">${oprChart(d.events, t.number)}</div>
 ${live.length ? `
