@@ -227,22 +227,44 @@ $("retry").addEventListener("click", () => lastAction && lastAction());
 let homeNum = null; // the team loadHome last loaded; homeToken drops a late response after a reload
 let homeToken = 0;
 
+// Live and completed events have per-event data to load; upcoming ones have none.
+const hasEventData = (ev) => ev.status === "live" || ev.status === "completed";
+const eventPath = (num, ev) => teamPath(`/api/team/${num}/event/${encodeURIComponent(ev.code)}`);
+
 async function loadHome(num) {
   lastAction = () => loadHome(num);
   homeNum = num;
   const token = ++homeToken;
   show("view-loading");
   $("loading-text").textContent = `Loading team ${num}…`;
+  let data;
   try {
-    const data = await api(teamPath(`/api/team/${num}/summary`));
-    if (token !== homeToken) return;
-    renderHome(data);
-    show("view-home");
+    data = await api(teamPath(`/api/team/${num}/summary`));
   } catch (err) {
     if (token !== homeToken) return;
     $("error-text").textContent = err.message;
     show("view-error");
+    return;
   }
+  if (token !== homeToken) return;
+  // Each event's load state: "loading", then "ready" (its fields merged in) or "error" (with loadError)
+  data.events.filter(hasEventData).forEach((ev) => (ev.load = "loading"));
+  renderHome(data);
+  show("view-home");
+  // Every live and completed event at once, each in its own request
+  data.events.filter(hasEventData).forEach(async (ev) => {
+    try {
+      const result = await api(eventPath(num, ev));
+      if (token !== homeToken) return;
+      Object.assign(ev, result, { load: "ready" });
+    } catch (err) {
+      if (token !== homeToken) return;
+      Object.assign(ev, { load: "error", loadError: err.message });
+    }
+    const card = [...$("home-content").querySelectorAll(".event")].find((el) => el.dataset.event === ev.code);
+    if (card) card.outerHTML = eventCard(ev);
+    renderSeason(data);
+  });
 }
 
 function eventCard(ev) {
@@ -253,7 +275,11 @@ function eventCard(ev) {
     (ev.remote ? '<span class="pill remote">REMOTE</span>' : "");
 
   let stats = "";
-  if (ev.status !== "upcoming") {
+  if (ev.load === "loading") {
+    stats = '<div class="event-load muted">Loading event data…</div>';
+  } else if (ev.load === "error") {
+    stats = `<div class="event-load error">${esc(ev.loadError)}</div>`;
+  } else if (ev.status !== "upcoming") {
     stats = `
       <div class="event-stats">
         <div><div class="k">Rank</div><div class="v">${ev.rank ? `${ev.rank}<span class="muted" style="font-weight:400;font-size:13px">/${ev.teamCount ?? "?"}</span>` : "—"}</div></div>
@@ -261,8 +287,9 @@ function eventCard(ev) {
         <div><div class="k">OPR</div><div class="v">${fmtNum(ev.opr)}${ev.oprRank ? `<div class="muted" style="font-weight:400;font-size:12px">${ordinal(ev.oprRank)} at event</div>` : ""}</div></div>
       </div>`;
   }
+  const loaded = ev.load !== "loading" && ev.load !== "error"; // stats and matches only once loaded
   let details = "";
-  if (ev.status === "live") {
+  if (loaded && ev.status === "live") {
     // Live: open, with the scored matches and the team's unplayed qual matches in two groups
     const matches = ev.matches || [], upcoming = ev.upcomingMatches || [];
     details = `
@@ -276,7 +303,7 @@ function eventCard(ev) {
         ${upcoming.length ? `<div class="match-list">${upcoming.map((m, i) => upcomingRow(m, ev.code, i)).join("")}</div>`
           : '<div class="muted match-empty">No upcoming qualification matches scheduled for this team.</div>'}
       </details>`;
-  } else if (ev.status === "completed") {
+  } else if (loaded && ev.status === "completed") {
     const matches = ev.matches || [];
     details = `
       <details class="event-matches">
@@ -287,7 +314,7 @@ function eventCard(ev) {
       </details>`;
   }
   return `
-    <div class="event">
+    <div class="event" data-event="${esc(ev.code)}">
       <div>
         <div class="event-name">${esc(ev.name)}${pills}</div>
         <div class="event-meta">${esc(fmtDates(ev.dateStart, ev.dateEnd))}${where ? " · " + esc(where) : ""}${ev.type ? " · " + esc(ev.type) : ""}</div>
@@ -364,7 +391,10 @@ function niceStep(raw) {
 // Inline-SVG line chart of OPR at each past or live event, oldest first.
 function oprChart(events, teamNumber) {
   const pts = events.filter((e) => e.status !== "upcoming" && typeof e.opr === "number");
-  if (!pts.length) return '<div class="empty">No OPR data yet this season.</div>';
+  if (!pts.length) {
+    const loading = events.some((e) => e.load === "loading");
+    return `<div class="empty">${loading ? "Loading OPR data…" : "No OPR data yet this season."}</div>`;
+  }
 
   let lo = Math.min(0, ...pts.map((e) => e.opr));
   let hi = Math.max(0, ...pts.map((e) => e.opr));
@@ -436,9 +466,70 @@ function oprChart(events, teamNumber) {
     </div>`;
 }
 
+// The season numbers from the events loaded so far, in date order: the record summed over them, best,
+// latest (the last with an OPR, which also gives the latest auto and teleop) and average OPR, and the
+// played and upcoming counts from each event's status.
+function seasonNumbers(events) {
+  const record = { wins: 0, losses: 0, ties: 0 };
+  const oprs = [];
+  let latest = null;
+  for (const e of events) {
+    if (e.record) {
+      record.wins += e.record.wins;
+      record.losses += e.record.losses;
+      record.ties += e.record.ties;
+    }
+    if (typeof e.opr === "number") {
+      oprs.push(e.opr);
+      latest = e;
+    }
+  }
+  const num = (x) => (typeof x === "number" ? x : null);
+  return {
+    record,
+    bestOpr: oprs.length ? Math.max(...oprs) : null,
+    latestOpr: latest ? latest.opr : null,
+    latestAutoOpr: latest ? num(latest.autoOpr) : null,
+    latestTeleopOpr: latest ? num(latest.teleopOpr) : null,
+    avgOpr: oprs.length ? Number((oprs.reduce((t, x) => t + x, 0) / oprs.length).toFixed(2)) : null,
+    eventsPlayed: events.filter((e) => e.status !== "upcoming").length,
+    eventsUpcoming: events.filter((e) => e.status === "upcoming").length,
+  };
+}
+
+// "1 event failed to load and is left out of these numbers.", or null when none failed.
+function leftOutNote(failed) {
+  if (!failed) return null;
+  return `${failed} ${failed === 1 ? "event" : "events"} failed to load and ${failed === 1 ? "is" : "are"} left out of these numbers.`;
+}
+
+// The stats grid, with a note while event requests are pending and one for each event that failed.
+function statsHtml(events) {
+  const s = seasonNumbers(events);
+  const asked = events.filter((e) => e.load).length;
+  const pending = events.filter((e) => e.load === "loading").length;
+  const leftOut = leftOutNote(events.filter((e) => e.load === "error").length);
+  return `
+    ${pending ? `<div class="stats-note muted">Loading ${pending} of ${asked} events…</div>` : ""}
+    ${leftOut ? `<div class="stats-note muted">${leftOut}</div>` : ""}
+    <div class="stats">
+      <div class="stat"><div class="label">Season record</div><div class="value">${fmtRecord(s.record)}</div><div class="sub">W-L-T, all matches</div></div>
+      <div class="stat"><div class="label">Best OPR</div><div class="value">${fmtNum(s.bestOpr)}</div><div class="sub">Qualification matches</div></div>
+      <div class="stat"><div class="label">Latest OPR</div><div class="value">${fmtNum(s.latestOpr)}</div><div class="sub">Avg ${fmtNum(s.avgOpr)}</div></div>
+      <div class="stat"><div class="label">Events</div><div class="value">${s.eventsPlayed}</div><div class="sub">${s.eventsUpcoming} upcoming</div></div>
+    </div>`;
+}
+
+// Redraws the stats and the chart from the events loaded so far.
+function renderSeason(d) {
+  if (d !== lastSummary) return;
+  $("home-stats").innerHTML = statsHtml(d.events);
+  $("opr-chart-slot").innerHTML = oprChart(d.events, d.team.number);
+}
+
 function renderHome(d) {
   lastSummary = d;
-  const t = d.team, s = d.stats, r = d.oprRank; // r: the season OPR rank, absent until the walk has run
+  const t = d.team, r = d.oprRank; // r: the season OPR rank, absent until the walk has run
   const loc = [t.city, t.stateProv, t.country].filter(Boolean).join(", ");
   const live = d.events.filter((e) => e.status === "live");
   const past = d.events.filter((e) => e.status === "completed").reverse(); // most recent first
@@ -453,12 +544,7 @@ function renderHome(d) {
       ${esc(loc)}${t.school ? " · " + esc(t.school) : ""}${t.rookieYear ? " · Rookie year " + esc(t.rookieYear) : ""}
     </div>
 
-    <div class="stats">
-      <div class="stat"><div class="label">Season record</div><div class="value">${fmtRecord(s.record)}</div><div class="sub">W-L-T, all matches</div></div>
-      <div class="stat"><div class="label">Best OPR</div><div class="value">${fmtNum(s.bestOpr)}</div><div class="sub">Qualification matches</div></div>
-      <div class="stat"><div class="label">Latest OPR</div><div class="value">${fmtNum(s.latestOpr)}</div><div class="sub">Avg ${fmtNum(s.avgOpr)}</div></div>
-      <div class="stat"><div class="label">Events</div><div class="value">${s.eventsPlayed}</div><div class="sub">${s.eventsUpcoming} upcoming</div></div>
-    </div>
+    <div id="home-stats">${statsHtml(d.events)}</div>
 ${r ? `    <div class="opr-rank">OPR rank #${esc(fmtInt(r.rank))} of ${esc(fmtInt(r.of))} teams · top ${esc(fmtInt(r.topPercent))}%</div>
 ` : ""}
     <h2 class="section-title">OPR by event</h2>
@@ -480,7 +566,7 @@ ${live.length ? `
 const SLOT_NAMES = ["Red team 1", "Red team 2", "Blue team 1", "Blue team 2"];
 let allianceEvent = null;
 // One state per slot: { status: "empty" | "loading" | "ready" | "error", num, team, opr, autoOpr, teleopOpr,
-// source, message }.
+// source, leftOut, message }.
 // token changes on every slot change, so a late summary response is ignored.
 const slots = SLOT_NAMES.map(() => ({ status: "empty", token: 0 }));
 
@@ -552,26 +638,35 @@ function commitSlot(i, value) {
   loadSlot(i, num, v);
 }
 
+// The summary, then every live and completed event in parallel; a failed event is left out.
 async function loadSlot(i, num, tried) {
   setSlot(i, { status: "loading", num });
   const token = slots[i].token;
+  let d;
   try {
-    const d = await api(teamPath(`/api/team/${num}/summary`));
-    if (slots[i].token !== token) return;
-    const here = allianceEvent && d.events.find((x) => x.code === allianceEvent.code && typeof x.opr === "number");
-    const latest = typeof d.stats.latestOpr === "number" ? d.stats.latestOpr : null;
-    const numOrNull = (x) => (typeof x === "number" ? x : null);
-    setSlot(i, {
-      status: "ready", num, team: d.team,
-      opr: here ? here.opr : latest,
-      autoOpr: numOrNull(here ? here.autoOpr : d.stats.latestAutoOpr),
-      teleopOpr: numOrNull(here ? here.teleopOpr : d.stats.latestTeleopOpr),
-      source: here ? "at this event" : latest != null ? "season latest" : null,
-    });
+    d = await api(teamPath(`/api/team/${num}/summary`));
   } catch (err) {
     if (slots[i].token !== token) return;
     setSlot(i, { status: "error", tried, message: err.message });
+    return;
   }
+  if (slots[i].token !== token) return;
+  const results = await Promise.allSettled(d.events.map((ev) => (hasEventData(ev) ? api(eventPath(num, ev)) : ev)));
+  if (slots[i].token !== token) return;
+  const events = d.events.map((ev, j) => (results[j].status === "fulfilled" ? { ...ev, ...results[j].value } : ev));
+  const here = allianceEvent && events.find((x) => x.code === allianceEvent.code && typeof x.opr === "number");
+  const s = seasonNumbers(events);
+  const numOrNull = (x) => (typeof x === "number" ? x : null);
+  const failed = results.filter((r) => r.status === "rejected").length;
+  setSlot(i, {
+    status: "ready", num, team: d.team,
+    opr: here ? here.opr : s.latestOpr,
+    autoOpr: numOrNull(here ? here.autoOpr : s.latestAutoOpr),
+    teleopOpr: numOrNull(here ? here.teleopOpr : s.latestTeleopOpr),
+    source: here ? "at this event" : s.latestOpr != null ? "season latest" : null,
+    // The event's own OPR doesn't depend on the other events, so the note goes with season numbers only
+    leftOut: here ? null : leftOutNote(failed),
+  });
 }
 
 function renderSlot(i) {
@@ -587,7 +682,8 @@ function renderSlot(i) {
       <div><b>${esc(s.team.number)}</b> ${esc(s.team.name || "")}</div>
       <div>${s.opr != null ? `OPR <b>${fmtNum(s.opr)}</b>` : '<span class="muted">no OPR yet</span>'}
         · Auto <b>${fmtNum(s.autoOpr)}</b> · Teleop <b>${fmtNum(s.teleopOpr)}</b>
-        ${s.source ? `<span class="muted">${s.source}</span>` : ""}</div>`;
+        ${s.source ? `<span class="muted">${s.source}</span>` : ""}</div>
+      ${s.leftOut ? `<div class="muted">${s.leftOut}</div>` : ""}`;
   } else {
     info.innerHTML = "";
   }

@@ -5,6 +5,7 @@ import { TEAM_LIST_REFRESH, trimTeam } from "../src/teams.js";
 import {
   EVENT_PAST, FakeKV, MATCHES, fakeApi, pagedTeams, scheduled, serveUpstream, team,
 } from "./fixtures.js";
+import { eventSummary } from "../src/summary.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
 
@@ -251,101 +252,156 @@ describe("handler", () => {
     expect(caches.default.puts).toHaveLength(1);
   });
 
-  describe("summary budget: at most 50 subrequests, Cache API calls included", () => {
-    // 30 past events, in an API order that differs from date order
-    const events = Array.from({ length: 30 }, (_, i) => ({
-      ...EVENT_PAST,
-      code: `EV${String(i).padStart(2, "0")}`,
-      dateStart: `2026-10-${String(i + 1).padStart(2, "0")}T00:00:00`,
-      dateEnd: null,
-    })).reverse();
-    const byDate = events.map((e) => e.code).reverse();
-
-    /** Fetch the summary and count its subrequests: upstream fetches plus cache.match and cache.put. */
-    async function summary(fetch) {
-      const match = vi.spyOn(caches.default, "match");
-      const put = vi.spyOn(caches.default, "put");
-      const { status, body } = await get("/api/team/1/summary");
-      return { status, s: JSON.parse(body), fetches: fetch.mock.calls.length, matches: match.mock.calls.length,
-        puts: put.mock.calls.length };
+  it("the summary makes only the teams and events calls and has no stats or per-event stat fields", async () => {
+    const fetch = serveUpstream(fakeApi());
+    const { status, body } = await get("/api/team/1/summary");
+    expect(status).toBe(200);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${API_BASE}/2026/teams?teamNumber=1`,
+      `${API_BASE}/2026/events?teamNumber=1`]);
+    const s = JSON.parse(body);
+    expect(Object.keys(s).sort()).toEqual(["events", "oprRank", "season", "team"]);
+    expect(s).not.toHaveProperty("stats");
+    expect(s.events.map((e) => [e.code, e.status])).toEqual([["USMIQ1", "completed"], ["USMIQ9", "upcoming"]]);
+    for (const e of s.events) {
+      for (const key of ["opr", "matches", "record", "rank", "upcomingMatches"]) expect(e).not.toHaveProperty(key);
     }
+  });
 
-    function expectStatsOnFirst(s, n) {
-      expect(s.events.map((e) => e.code)).toEqual(byDate);
-      for (const e of s.events.slice(0, n)) {
-        expect(e.record).toEqual({ wins: 3, losses: 1, ties: 1 });
-        expect(e.opr).not.toBeNull();
-        expect(e.matches).toHaveLength(5);
-      }
-      for (const e of s.events.slice(n)) {
-        expect(e).toMatchObject({ status: "completed", name: "Past Qualifier", record: null, rank: null,
-          teamCount: null, opr: null, autoOpr: null, teleopOpr: null, oprRank: null, matchesPlayed: 0,
-          matches: [] });
-        expect(e).not.toHaveProperty("qualRecord");
-      }
-      expect(s.stats.eventsPlayed).toBe(30);
-      expect(s.stats.record).toEqual({ wins: 3 * n, losses: n, ties: n });
+  it("the summary costs at most 6 subrequests however many events the team has", async () => {
+    const events = Array.from({ length: 30 }, (_, i) => ({ ...EVENT_PAST, code: `EV${i}` }));
+    const fetch = serveUpstream(fakeApi({ events }));
+    const match = vi.spyOn(caches.default, "match");
+    const put = vi.spyOn(caches.default, "put");
+    const { status, body } = await get("/api/team/1/summary");
+    expect(status).toBe(200);
+    expect(JSON.parse(body).events).toHaveLength(30);
+    expect([fetch.mock.calls.length, match.mock.calls.length, put.mock.calls.length]).toEqual([2, 2, 2]);
+  });
+});
+
+describe("event route", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const EVENT_LIVE = { ...EVENT_PAST, code: "USMILIVE", dateStart: `${today}T00:00:00`,
+    dateEnd: `${today}T00:00:00` };
+
+  /** Fetch a path and count its subrequests: upstream fetches plus cache.match and cache.put. */
+  async function counted(path, fetch, e = env()) {
+    const match = vi.spyOn(caches.default, "match");
+    const put = vi.spyOn(caches.default, "put");
+    const r = await get(path, e);
+    return { ...r, fetches: fetch.mock.calls.length, matches: match.mock.calls.length, puts: put.mock.calls.length };
+  }
+
+  it("a completed event returns its eventSummary, the same for any letter case", async () => {
+    const expected = await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, today);
+    for (const code of ["USMIQ1", "usmiq1"]) {
+      const fetch = serveUpstream(fakeApi());
+      caches.default.store.clear();
+      const { status, ctype, cache, body } = await get(`/api/team/1/event/${code}`);
+      expect(status).toBe(200);
+      expect(ctype).toBe("application/json");
+      expect(cache).toBe("no-store");
+      const e = JSON.parse(body);
+      expect(e).toEqual(expected);
+      expect(e).toMatchObject({ code: "USMIQ1", status: "completed", record: { wins: 3, losses: 1, ties: 1 } });
+      expect(e.matches).toHaveLength(5);
+      expect(typeof e.opr).toBe("number");
+      expect(fetch.mock.calls.map(([url]) => url.slice(API_BASE.length + 1))).toEqual([
+        "2026/events?teamNumber=1", "2026/matches/USMIQ1", "2026/rankings/USMIQ1", "2026/scores/USMIQ1/qual"]);
     }
+  });
 
-    it("cold cache: stats on the first 4 events by date only", async () => {
-      const fetch = serveUpstream(fakeApi({ events, matches: MATCHES }));
-      const { status, s, fetches, matches, puts } = await summary(fetch);
-      expect(status).toBe(200);
-      expect(fetches + matches + puts).toBeLessThanOrEqual(50);
-      expect([fetches, matches, puts]).toEqual([14, 14, 14]);
-      expectStatsOnFirst(s, 4);
-      const fetched = fetch.mock.calls.map(([url]) => url);
-      expect(fetched.some((url) => url.includes("/EV04"))).toBe(false);
-      expect(fetched.some((url) => url.endsWith("/scores/EV03/qual"))).toBe(true);
-    });
+  it("a completed event costs at most 12 subrequests on a cold cache", async () => {
+    const fetch = serveUpstream(fakeApi());
+    const { status, fetches, matches, puts } = await counted("/api/team/1/event/USMIQ1", fetch);
+    expect(status).toBe(200);
+    expect([fetches, matches, puts]).toEqual([4, 4, 4]);
+    expect(fetches + matches + puts).toBeLessThanOrEqual(12);
+  });
 
-    it("warm cache: stats on the first 14 events, more than cold", async () => {
-      const fake = fakeApi({ events, matches: MATCHES });
-      const urls = [`${API_BASE}/2026/teams?teamNumber=1`, `${API_BASE}/2026/events?teamNumber=1`,
-        ...byDate.flatMap((c) => [`2026/matches/${c}`, `2026/rankings/${c}`, `2026/scores/${c}/qual`]
-          .map((p) => `${API_BASE}/${p}`))];
-      for (const url of urls) {
-        const u = new URL(url);
-        const params = Object.fromEntries([...u.searchParams].map(([k, v]) => [k, Number(v)]));
-        const data = await fake(u.pathname.replace(/^\/v2\.0\//, ""), params);
-        await caches.default.put(new Request(url), Response.json(data, {
-          headers: { "X-Cached-At": String(Date.now()), "X-Cache-Ttl": "86400" } }));
-      }
-      const fetch = serveUpstream(fake);
-      const { status, s, fetches, matches, puts } = await summary(fetch);
-      expect(status).toBe(200);
-      expect(fetches + matches + puts).toBeLessThanOrEqual(50);
-      expect([fetches, matches, puts]).toEqual([0, 44, 0]);
-      expectStatsOnFirst(s, 14);
-    });
+  it("a live event returns upcomingMatches from the schedule call and costs at most 15 subrequests", async () => {
+    const fetch = serveUpstream(fakeApi({ events: [EVENT_LIVE, EVENT_PAST],
+      schedule: [scheduled(20, [1, 2], [3, 4]), scheduled(2, [1, 3], [2, 4])] }));
+    const { status, body, fetches, matches, puts } = await counted("/api/team/1/event/USMILIVE", fetch);
+    expect(status).toBe(200);
+    const e = JSON.parse(body);
+    expect(e).toMatchObject({ code: "USMILIVE", status: "live", record: { wins: 3, losses: 1, ties: 1 } });
+    expect(e.upcomingMatches.map((m) => m.matchNumber)).toEqual([20]);
+    expect(e.upcomingMatches[0].predictedRed).not.toBeNull();
+    expect(fetch.mock.calls.map(([url]) => url.slice(API_BASE.length + 1))).toContain(
+      "2026/schedule/USMILIVE?tournamentLevel=qual&teamNumber=1");
+    expect([fetches, matches, puts]).toEqual([5, 5, 5]);
+    expect(fetches + matches + puts).toBeLessThanOrEqual(15);
+  });
 
-    it("cold cache, live and completed events: live events get stats first, events stay in date order", async () => {
-      const today = new Date().toISOString().slice(0, 10);
-      const live = ["LIVE1", "LIVE2"].map((code) => ({ ...EVENT_PAST, code, dateStart: `${today}T00:00:00`,
-        dateEnd: `${today}T00:00:00` }));
-      const mixed = [live[1], ...events.slice(20), live[0]]; // 10 completed events, EV00-EV09
-      const fetch = serveUpstream(fakeApi({ events: mixed, matches: MATCHES,
-        schedule: [scheduled(20, [1, 2], [3, 4]), scheduled(2, [1, 3], [2, 4])] }));
-      const { status, s, fetches, matches, puts } = await summary(fetch);
-      expect(status).toBe(200);
-      expect(fetches + matches + puts).toBeLessThanOrEqual(50);
-      expect([fetches, matches, puts]).toEqual([16, 16, 16]); // 6 + 2 live × 12 + 2 completed × 9
-      expect(s.events.map((e) => e.code)).toEqual([...byDate.slice(0, 10), "LIVE2", "LIVE1"]);
-      const [l2, l1] = s.events.slice(10);
-      for (const e of [l1, l2]) {
-        expect(e).toMatchObject({ status: "live", record: { wins: 3, losses: 1, ties: 1 } });
-        expect(e.upcomingMatches.map((m) => m.matchNumber)).toEqual([20]);
-        expect(e.upcomingMatches[0].predictedRed).not.toBeNull();
-      }
-      expect(s.events.filter((e) => e.status === "completed" && e.record).map((e) => e.code))
-        .toEqual(["EV00", "EV01"]);
-      // live events are planned first: their calls start before any completed event's
-      const fetched = fetch.mock.calls.map(([url]) => url.slice(API_BASE.length + 1));
-      expect(fetched.filter((p) => p.includes("/matches/"))).toEqual(["2026/matches/LIVE2", "2026/matches/LIVE1",
-        "2026/matches/EV00", "2026/matches/EV01"]);
-      expect(fetched.filter((p) => p.includes("/schedule/"))).toEqual([
-        "2026/schedule/LIVE2?tournamentLevel=qual&teamNumber=1", "2026/schedule/LIVE1?tournamentLevel=qual&teamNumber=1"]);
-    });
+  it("an upcoming event returns its base entry after only the events call", async () => {
+    const fetch = serveUpstream(fakeApi());
+    const { status, body } = await get("/api/team/1/event/USMIQ9");
+    expect(status).toBe(200);
+    expect(JSON.parse(body)).toMatchObject({ code: "USMIQ9", status: "upcoming", record: null, opr: null,
+      matches: [], upcomingMatches: [] });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("an unknown code is a 404 naming the team and code, after only the events call", async () => {
+    const fetch = serveUpstream(fakeApi());
+    const { status, body } = await get("/api/team/1/event/NOPE");
+    expect(status).toBe(404);
+    expect(JSON.parse(body)).toEqual({ error: "Team 1 is not listed at event NOPE in the 2026 season." });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${API_BASE}/2026/events?teamNumber=1`]);
+  });
+
+  it("a bad code is a 400 with no upstream fetch and no Cache API call", async () => {
+    const fetch = noUpstream();
+    const match = vi.spyOn(caches.default, "match");
+    const put = vi.spyOn(caches.default, "put");
+    for (const code of ["BAD-CODE", "ABCDEFGHIJKLMNOPQ", "%252E%252E", "..%2Fteams", "US%20MI", "U.S", "%C3%A9"]) {
+      const { status, ctype, body } = await get(`/api/team/1/event/${code}`);
+      expect(status).toBe(400);
+      expect(ctype).toBe("application/json");
+      expect(JSON.parse(body)).toEqual({ error: "Invalid event code." });
+    }
+    // The URL parser resolves an encoded dot segment before the Worker sees it: no event route, no call
+    for (const path of ["/api/team/1/event/%2E%2E", "/api/team/1/event/", "/api/team/1/event/A/B"]) {
+      const { status, body } = await get(path);
+      expect(status).toBe(404);
+      expect(JSON.parse(body)).toEqual({ error: "Not found" });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(match).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("a 16-character code is valid", async () => {
+    const fetch = serveUpstream(fakeApi());
+    const { status } = await get("/api/team/1/event/ABCDEFGHIJKLMNOP");
+    expect(status).toBe(404);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends ?season= on every upstream path, and an unsupported season is a 400 first", async () => {
+    let fetch = serveUpstream(fakeApi());
+    const { status } = await get("/api/team/1/event/USMIQ1?season=2025");
+    expect(status).toBe(200);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    for (const [url] of fetch.mock.calls) expect(url.startsWith(`${API_BASE}/2025/`)).toBe(true);
+
+    fetch = noUpstream();
+    for (const [path, error] of [["/api/team/1/event/USMIQ1?season=1999", "Unsupported season: must be one of 2026, 2025, 2024."],
+      ["/api/team/1/event/BAD-CODE?season=1999", "Unsupported season: must be one of 2026, 2025, 2024."],
+      ["/api/team/1/event/BAD-CODE?season=x", "Invalid season: must be a number."]]) {
+      const r = await get(path);
+      expect(r.status).toBe(400);
+      expect(JSON.parse(r.body)).toEqual({ error });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("without credentials a valid code is a 503 with no upstream call", async () => {
+    const fetch = noUpstream();
+    const { status } = await get("/api/team/1/event/USMIQ1", env({ FTC_API_USERNAME: "", FTC_API_TOKEN: "" }));
+    expect(status).toBe(503);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -355,11 +411,11 @@ describe("request log", () => {
     await get("/api/team/1/summary");
     const [line, ...rest] = logLines();
     expect(rest).toEqual([]);
-    expect(Object.keys(line).sort()).toEqual(["ftc", "rateLimited", "route", "status", "team", "totalMs"]);
-    expect(line).toMatchObject({ route: "/api/team/:n/summary", team: 1, status: 200, rateLimited: false });
+    expect(Object.keys(line).sort()).toEqual(["event", "ftc", "rateLimited", "route", "status", "team", "totalMs"]);
+    expect(line).toMatchObject({ route: "/api/team/:n/summary", team: 1, event: null, status: 200,
+      rateLimited: false });
     expect(typeof line.totalMs).toBe("number");
-    expect(line.ftc.map((c) => c.path)).toEqual(["2026/teams?teamNumber=1", "2026/events?teamNumber=1",
-      "2026/matches/USMIQ1", "2026/rankings/USMIQ1", "2026/scores/USMIQ1/qual"]);
+    expect(line.ftc.map((c) => c.path)).toEqual(["2026/teams?teamNumber=1", "2026/events?teamNumber=1"]);
     for (const c of line.ftc) {
       expect(c).toMatchObject({ cache: "miss", status: 200 });
       expect(c.path.startsWith("2026/")).toBe(true);
@@ -369,7 +425,7 @@ describe("request log", () => {
 
     await get("/api/team/1/summary");
     const [again] = logLines();
-    expect(again.ftc).toHaveLength(5);
+    expect(again.ftc).toHaveLength(2);
     for (const c of again.ftc) expect(c).toMatchObject({ cache: "hit", status: null });
     expect(console.warn).not.toHaveBeenCalled();
   });
@@ -379,7 +435,7 @@ describe("request log", () => {
     const { status } = await get("/api/team/7");
     expect(status).toBe(500);
     const [line] = logLines();
-    expect(line).toEqual({ route: "/api/team/:n", team: 7, status: 500, totalMs: line.totalMs,
+    expect(line).toEqual({ route: "/api/team/:n", team: 7, event: null, status: 500, totalMs: line.totalMs,
       ftc: [{ path: "2026/teams?teamNumber=7", cache: "miss", status: 500, ms: line.ftc[0].ms }],
       rateLimited: false });
     expect(JSON.stringify(line)).not.toContain("boom");
@@ -395,6 +451,7 @@ describe("request log", () => {
     await get("/app.js");
     await get("/");
     const lines = logLines();
+    for (const l of lines) expect(l.event).toBeNull();
     expect(lines.map(({ route, team, status }) => [route, team, status])).toEqual([
       ["/api/config", null, 200],
       ["/api/teams/search", null, 200],
@@ -411,6 +468,30 @@ describe("request log", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("logs the event route with the validated code, and null for an invalid one", async () => {
+    serveUpstream(fakeApi());
+    await get("/api/team/1/event/USMIQ1");
+    await get("/api/team/1/event/usmiq1");
+    await get("/api/team/1/event/BAD-CODE");
+    await get("/api/team/1/event/ABCDEFGHIJKLMNOPQ");
+    const lines = logLines();
+    for (const l of lines) {
+      expect(Object.keys(l).sort()).toEqual(["event", "ftc", "rateLimited", "route", "status", "team", "totalMs"]);
+    }
+    expect(lines.map(({ route, team, event, status }) => [route, team, event, status])).toEqual([
+      ["/api/team/:n/event/:code", 1, "USMIQ1", 200],
+      ["/api/team/:n/event/:code", 1, "usmiq1", 200],
+      ["/api/team/:n/event/:code", 1, null, 400],
+      ["/api/team/:n/event/:code", 1, null, 400],
+    ]);
+    expect(lines[0].ftc.map((c) => c.path)).toEqual(["2026/events?teamNumber=1", "2026/matches/USMIQ1",
+      "2026/rankings/USMIQ1", "2026/scores/USMIQ1/qual"]);
+    expect(lines[1].ftc.map((c) => c.path)).toEqual(["2026/events?teamNumber=1", "2026/matches/USMIQ1",
+      "2026/rankings/USMIQ1", "2026/scores/USMIQ1/qual"]);
+    expect(lines.slice(2).map((l) => l.ftc)).toEqual([[], []]);
+    expect(JSON.stringify(lines)).not.toContain("BAD-CODE");
+  });
+
   it("logs an unexpected error as 500", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("kaboom")));
     await get("/api/team/1");
@@ -421,7 +502,7 @@ describe("request log", () => {
 
   it("a swallowed 429 on rankings is still flagged and warned about", async () => {
     serveUpstream(fakeApi({ events: [EVENT_PAST], rankingsError: new ApiError(429, "slow down") }));
-    const { status } = await get("/api/team/1/summary");
+    const { status } = await get("/api/team/1/event/USMIQ1");
     expect(status).toBe(200);
     const [line] = logLines();
     expect(line.status).toBe(200);
@@ -430,7 +511,7 @@ describe("request log", () => {
     expect(console.warn).toHaveBeenCalledTimes(1);
     const [args] = console.warn.mock.calls;
     expect(args).toHaveLength(1);
-    expect(JSON.parse(args[0])).toEqual({ msg: "FTC API rate limited (429)", route: "/api/team/:n/summary",
+    expect(JSON.parse(args[0])).toEqual({ msg: "FTC API rate limited (429)", route: "/api/team/:n/event/:code",
       path: "2026/rankings/USMIQ1" });
   });
 
@@ -447,7 +528,7 @@ describe("request log", () => {
   it("logs never contain the credentials, their base64 form or the Authorization header", async () => {
     const e = env({ FTC_API_USERNAME: "scout-user", FTC_API_TOKEN: "sekret-token" });
     serveUpstream(fakeApi({ events: [EVENT_PAST], rankingsError: new ApiError(429, "slow down") }));
-    await get("/api/team/1/summary", e);
+    await get("/api/team/1/event/USMIQ1", e);
     await get("/api/teams/search?q=25", { ...e, TEAM_LIST: teamListKv([team(25)]) });
     serveUpstream(() => { throw new ApiError(401, "bad"); });
     await get("/api/team/2", e);
@@ -626,7 +707,7 @@ describe("season OPR rank", () => {
     const s = JSON.parse(body);
     expect(s.oprRank).toEqual({ rank: 1, of: 3, topPercent: 34, bestOpr: 200, event: "Y" });
     expect(s.team.number).toBe(1);
-    expect(s.events.every((e) => e.oprRank === null || typeof e.oprRank === "number")).toBe(true);
+    expect(s.events.some((e) => "oprRank" in e)).toBe(false);
 
     ({ status, body } = await get("/api/team/1/summary?season=2025", env({ TEAM_LIST: ranked() })));
     expect(status).toBe(200);

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { API_BASE, ApiError, createClient } from "../src/ftc.js";
 import {
   allianceTeams, computeOpr, eventStatus, eventSummary, isScored, parseDate, solveLinear,
-  teamInfo, teamSummary, todayUtc,
+  teamEvent, teamInfo, teamSummary, todayUtc,
 } from "../src/summary.js";
 import {
   EVENT_FUTURE, EVENT_PAST, MATCHES, TODAY, fakeApi, match, matchScore, scheduled, serveUpstream,
@@ -359,43 +359,6 @@ describe("live event upcoming matches", () => {
   });
 });
 
-describe("teamSummary planner", () => {
-  const completed = (n) => ({ ...EVENT_PAST, code: `C${n}`, dateStart: `2026-10-0${n}T00:00:00`, dateEnd: null });
-  const liveEv = (n) => ({ ...EVENT_LIVE, code: `L${n}`, dateStart: `2026-12-1${n}T00:00:00` });
-  const withStats = (s) => s.events.filter((e) => e.record).map((e) => e.code);
-
-  /** fakeApi with a remaining() budget that every call spends 3 of. */
-  function budgeted(budget, events) {
-    const base = fakeApi({ events });
-    const api = vi.fn(async (path, params) => {
-      budget -= 3;
-      return base(path, params);
-    });
-    api.remaining = () => budget;
-    return api;
-  }
-
-  it("costs a live event 12 subrequests and a completed one 9, stopping at the first that doesn't fit", async () => {
-    const events = [completed(1), liveEv(7)];
-    const cases = [[11, []], [12, ["L7"]], [20, ["L7"]], [21, ["C1", "L7"]]];
-    for (const [budget, codes] of cases) {
-      const s = await teamSummary(budgeted(budget + 6, events), 2026, 1, TODAY); // 6 for teams and events
-      expect(withStats(s)).toEqual(codes);
-    }
-  });
-
-  it("plans live events first when the budget is short, and returns events in date order", async () => {
-    const events = [liveEv(8), completed(3), completed(1), liveEv(7), completed(2), completed(4), EVENT_FUTURE];
-    const api = fakeApi({ events }); // no remaining(): the local count starts at 44
-    const s = await teamSummary(api, 2026, 1, TODAY);
-    expect(s.events.map((e) => e.code)).toEqual(["C1", "C2", "C3", "C4", "L7", "L8", "USMIQ9"]);
-    expect(withStats(s)).toEqual(["C1", "C2", "L7", "L8"]); // 12 + 12 + 9 + 9 = 42
-    const firstMatches = api.mock.calls.map(([p]) => p).filter((p) => p.includes("/matches/"));
-    expect(firstMatches).toEqual(["2026/matches/L7", "2026/matches/L8", "2026/matches/C1", "2026/matches/C2"]);
-    expect(s.events.slice(2, 4).map((e) => e.upcomingMatches)).toEqual([[], []]);
-  });
-});
-
 describe("auto and teleop OPR", () => {
   // Each team scores fixed auto and teleop points in every match it plays
   const AUTO = { 1: 5, 2: 10, 3: 15, 4: 20 };
@@ -479,7 +442,7 @@ describe("auto and teleop OPR", () => {
     expect([s.autoOpr, s.teleopOpr]).toEqual([5, 30]);
   });
 
-  it("stats take the season-latest phase OPRs from the latestOpr event", async () => {
+  it("each event route result has its own phase OPRs", async () => {
     const events = [
       { ...EVENT_PAST, code: "E2", dateStart: "2026-11-08T00:00:00", dateEnd: null },
       { ...EVENT_PAST, code: "E1" },
@@ -491,24 +454,13 @@ describe("auto and teleop OPR", () => {
     const api = vi.fn(async (path, params) => {
       const code = path.split("/")[2];
       if (path.includes("/matches/")) return { matches: code === "E3" ? [] : phaseMatches() };
-      if (path.includes("/scores/")) {
-        if (code === "E2" && api.e2Fails) throw new ApiError(500, "boom");
-        return { matchScores: scoresFor[code] ?? [] };
-      }
+      if (path.includes("/scores/")) return { matchScores: scoresFor[code] ?? [] };
       return base(path, params);
     });
-    let s = await teamSummary(api, 2026, 1, TODAY);
-    expect(s.events.map((e) => [e.code, e.opr, e.autoOpr, e.teleopOpr])).toEqual([
+    const results = [];
+    for (const code of ["E1", "E2", "E3"]) results.push(await teamEvent(api, 2026, 1, code, TODAY));
+    expect(results.map((e) => [e.code, e.opr, e.autoOpr, e.teleopOpr])).toEqual([
       ["E1", 35, 5, 30], ["E2", 35, 10, 60], ["E3", null, null, null]]);
-    expect(s.stats).toMatchObject({ latestOpr: 35, latestAutoOpr: 10, latestTeleopOpr: 60 });
-
-    api.e2Fails = true; // the latest event with an OPR has no phase OPRs, the earlier one does
-    s = await teamSummary(api, 2026, 1, TODAY);
-    expect(s.events[0].autoOpr).toBe(5);
-    expect(s.stats).toMatchObject({ latestOpr: 35, latestAutoOpr: null, latestTeleopOpr: null });
-
-    s = await teamSummary(fakeApi({ events: [EVENT_FUTURE] }), 2026, 1, TODAY);
-    expect(s.stats).toMatchObject({ latestOpr: null, latestAutoOpr: null, latestTeleopOpr: null });
   });
 });
 
@@ -516,11 +468,10 @@ describe("team", () => {
   it("caches an ended event's matches, rankings and scores for CACHE_TTL_FINAL, a live event's for CACHE_TTL", async () => {
     serveUpstream(fakeApi({ events: [EVENT_PAST, EVENT_LIVE, EVENT_FUTURE] }));
     const api = createClient({ FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", CACHE_TTL: "120" });
-    await teamSummary(api, 2026, 1, TODAY);
+    for (const code of ["USMIQ1", "USMILIVE", "USMIQ9"]) await teamEvent(api, 2026, 1, code, TODAY);
     const ttls = Object.fromEntries(caches.default.puts.map(([key, r]) => [key.url.slice(API_BASE.length + 1),
       [r.headers.get("Cache-Control"), r.headers.get("X-Cache-Ttl")]]));
     expect(ttls).toEqual({
-      "2026/teams?teamNumber=1": ["max-age=120", "120"],
       "2026/events?teamNumber=1": ["max-age=120", "120"],
       "2026/matches/USMIQ1": ["max-age=86400", "86400"],
       "2026/rankings/USMIQ1": ["max-age=86400", "86400"],
@@ -539,27 +490,29 @@ describe("team", () => {
     await expect(teamInfo(vi.fn(async () => ({})), 2026, 42)).rejects.toMatchObject({ status: 404 });
   });
 
-  it("teamSummary sorts events and totals", async () => {
-    const s = await teamSummary(fakeApi(), 2026, 1, TODAY);
+  it("teamSummary makes only the teams and events calls and lists each event's details and status", async () => {
+    const api = fakeApi({ events: [EVENT_FUTURE, EVENT_LIVE, EVENT_PAST] });
+    const s = await teamSummary(api, 2026, 1, TODAY);
+    expect(api.mock.calls).toEqual([["2026/teams", { teamNumber: 1 }], ["2026/events", { teamNumber: 1 }]]);
+    expect(Object.keys(s)).toEqual(["season", "team", "events"]);
     expect(s.season).toBe(2026);
     expect(s.team.number).toBe(1);
     expect(s.team.name).toBe("Bots");
     expect(s.team.school).toBeNull();
-    expect(s.events.map((e) => e.code)).toEqual(["USMIQ1", "USMIQ9"]);
-    const st = s.stats;
-    expect(st.record).toEqual({ wins: 3, losses: 1, ties: 1 });
-    expect(st.eventsPlayed).toBe(1);
-    expect(st.eventsUpcoming).toBe(1);
-    expect(st.bestOpr).toBe(s.events[0].opr);
-    expect(st.latestOpr).toBe(st.bestOpr);
-    expect(st.avgOpr).toBe(st.bestOpr);
+    expect(s.events.map((e) => [e.code, e.status])).toEqual([
+      ["USMIQ1", "completed"], ["USMILIVE", "live"], ["USMIQ9", "upcoming"]]);
+    expect(s.events[0]).toEqual({ code: "USMIQ1", name: "Past Qualifier", type: "Qualifier", remote: false,
+      dateStart: "2026-11-01T00:00:00", dateEnd: "2026-11-01T00:00:00", venue: "Gym", city: "Rochester",
+      stateprov: "MI", country: "USA", status: "completed" });
+    for (const e of s.events) {
+      expect(Object.keys(e)).toEqual(["code", "name", "type", "remote", "dateStart", "dateEnd", "venue", "city",
+        "stateprov", "country", "status"]);
+    }
   });
 
   it("teamSummary without events", async () => {
     const s = await teamSummary(fakeApi({ events: [] }), 2026, 1, TODAY);
     expect(s.events).toEqual([]);
-    expect(s.stats.bestOpr).toBeNull();
-    expect(s.stats.avgOpr).toBeNull();
   });
 
   it("teamSummary treats a missing events list or dateStart as empty and defaults today", async () => {
@@ -569,22 +522,34 @@ describe("team", () => {
     const s = await teamSummary(fakeApi({ events }), 2026, 1, TODAY);
     expect(s.events.map((e) => e.code)).toEqual(["A", "B", "C"]); // stable within equal dates
   });
+});
 
-  it("aggregates OPR across events: best, latest and rounded average", async () => {
-    const events = [
-      { ...EVENT_PAST, code: "E2", dateStart: "2026-11-08T00:00:00", dateEnd: null },
-      { ...EVENT_PAST, code: "E1" },
-    ];
-    const strong = [match([1, 2], [3, 4], 100, 50), match([1, 3], [2, 4], 90, 60)];
-    const weak = [match([1, 2], [3, 4], 10, 50), match([1, 3], [2, 4], 20, 60)];
-    const base = fakeApi({ events });
-    const api = vi.fn(async (path, params) => (path.includes("/matches/")
-      ? { matches: path.endsWith("E1") ? strong : weak } : base(path, params)));
-    const s = await teamSummary(api, 2026, 1, TODAY);
-    const [e1, e2] = s.events;
-    expect([e1.code, e2.code]).toEqual(["E1", "E2"]);
-    expect(s.stats.bestOpr).toBe(Math.max(e1.opr, e2.opr));
-    expect(s.stats.latestOpr).toBe(e2.opr);
-    expect(s.stats.avgOpr).toBe(Number(((e1.opr + e2.opr) / 2).toFixed(2)));
+describe("teamEvent", () => {
+  it("finds the event in the team's list, ignoring case, and returns its eventSummary", async () => {
+    const api = fakeApi();
+    const expected = await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY);
+    for (const code of ["USMIQ1", "usmiq1", "UsMiQ1"]) {
+      api.mockClear();
+      expect(await teamEvent(api, 2026, 1, code, TODAY)).toEqual(expected);
+      expect(api.mock.calls.map(([p]) => p)).toEqual(["2026/events", "2026/matches/USMIQ1",
+        "2026/rankings/USMIQ1", "2026/scores/USMIQ1/qual"]);
+    }
+  });
+
+  it("an upcoming event makes only the events call", async () => {
+    const api = fakeApi();
+    const e = await teamEvent(api, 2026, 1, "USMIQ9", TODAY);
+    expect(e).toMatchObject({ code: "USMIQ9", status: "upcoming", opr: null, matches: [], upcomingMatches: [] });
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
+  it("an unknown code is a 404 naming the team, code and season after only the events call", async () => {
+    const api = fakeApi();
+    await expect(teamEvent(api, 2026, 1, "NOPE", TODAY)).rejects.toMatchObject({
+      status: 404, message: "Team 1 is not listed at event NOPE in the 2026 season.",
+    });
+    expect(api).toHaveBeenCalledTimes(1);
+    const empty = vi.fn(async () => ({}));
+    await expect(teamEvent(empty, 2026, 1, "USMIQ1")).rejects.toBeInstanceOf(ApiError);
   });
 });

@@ -8,24 +8,30 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
 
 - `src/`: the backend, a Cloudflare Worker in plain JavaScript (ES modules, no
   runtime npm dependencies). It serves `static/` through Workers assets, proxies
-  the FTC Events API with Basic auth kept server-side, and builds team
-  summaries: record, OPR (least squares over qualification match scores) and
-  past or upcoming events, with each past event's match results for the team.
-  Each event also holds `autoOpr`/`teleopOpr`, and `stats` holds
-  `latestAutoOpr`/`latestTeleopOpr`, from the same least squares over the
+  the FTC Events API with Basic auth kept server-side, and serves team data in
+  two routes. `/api/team/:n/summary` (`teamSummary`) returns `{ season, team,
+  events }` plus the top-level `oprRank`: it makes only the `{season}/teams` and
+  `{season}/events?teamNumber=n` calls (at most 6 subrequests), and each event,
+  in `dateStart` order, has only its details and `status` (`code, name, type,
+  remote, dateStart, dateEnd, venue, city, stateprov, country, status`).
+  `/api/team/:n/event/:code` (`teamEvent`) returns one event's `eventSummary`:
+  record, rank, OPR (least squares over qualification match scores), the team's
+  match results, and `autoOpr`/`teleopOpr` from the same least squares over the
   qualification score details (`{season}/scores/{code}/qual`,
-  `autoPoints`/`teleopPoints`, penalties excluded). A live event also calls
+  `autoPoints`/`teleopPoints`, penalties excluded). `handle()` checks `:code`
+  against `^[A-Za-z0-9]{1,16}$` (400 `Invalid event code.` before any FTC call,
+  after the season check), then `teamEvent` looks it up, ignoring case, in the
+  team's own `{season}/events?teamNumber=n` list (the summary's call and cache
+  key) and uses that event's code, dates and status upstream; a code the team
+  isn't listed at is a 404. An upcoming event makes no further calls. A live event also calls
   `{season}/schedule/{code}?tournamentLevel=qual&teamNumber=<n>` (short TTL) and
   returns the team's scheduled qual matches with no score yet as
   `upcomingMatches`, sorted by `matchNumber`, each with `predictedRed`/
   `predictedBlue`: the alliance sums of the teams' OPRs at that event, or `null`
   unless all four teams have one; every other event has `upcomingMatches: []`.
-  Each event with stats costs at most 9 subrequests when completed (3 calls:
-  matches, rankings, scores) and 12 when live (plus the schedule call). Live
-  events are planned first, then completed ones, each by date, in batches against
-  the client's remaining budget, stopping at the first event that doesn't fit:
-  with completed events only, 4 on a cold cache, up to 14 on a warm one. Events
-  that don't fit get no stats; `events` is always returned in date order.
+  Each event request is its own Worker invocation and costs at most 15
+  subrequests on a cold cache: 3 for the events call, plus 9 for a completed
+  event (matches, rankings, scores) or 12 for a live one (plus the schedule call).
   `/api/config` returns `{ season, seasons, configured }`: `seasons` is
   `SUPPORTED_SEASONS` (`[2026, 2025, 2024]`, defined in `src/ftc.js`) plus
   `FTC_SEASON` if it is missing, newest first. Every `/api/*` route returns 400
@@ -43,8 +49,9 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `ftcGet.remaining()` returns what is left), `summary.js` holds the
   analytics and summaries, `teams.js` the team-list walk and search, and `opr.js`
   the OPR walk and the season rank lookup.
-  `index.js` writes one JSON log line per `/api/*` request (route, team, status,
-  time and each FTC call), plus a `console.warn` for each FTC 429, and two per
+  `index.js` writes one JSON log line per `/api/*` request (route, team, event,
+  status, time and each FTC call; `event` is the validated code on the event route
+  and `null` otherwise), plus a `console.warn` for each FTC 429, and two per
   scheduled run (`task: "team-list"`, then `task: "opr-rank"` with `season`,
   `status`, `events`, `eventsLeft`, `teams`, `error` and `ms`); it never logs
   credentials.
@@ -90,7 +97,18 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   with `package-lock.json` committed.
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.
   `app.js` holds the views and `attachTeamPicker(input, { onSelect })`, a reusable
-  team autocomplete for any text input; the team view shows an inline-SVG
+  team autocomplete for any text input. The team view renders from the summary
+  first (header, `oprRank` line and every event card in its section), then
+  requests `/api/team/:n/event/:code` for every live and completed event at once
+  (none for upcoming ones); each such card shows "Loading event data…" until its
+  response arrives, then its stats and matches, or that event's error message,
+  and late responses from an older load are dropped by `homeToken`. Each result
+  is merged into its entry in `lastSummary.events`. `seasonNumbers(events)` builds
+  the season record, best, latest (with auto/teleop) and average OPR and the event
+  counts in the browser from the events loaded so far; the stats grid and the
+  chart are redrawn as each event arrives, with a "Loading N of M events…" note
+  while any is pending, and a note saying how many events failed to load and are
+  left out of these numbers when any did. The team view shows an inline-SVG
   OPR-by-event chart with each point's OPR labelled, then "Live events" (only
   when an event is live), "Upcoming events" and "Past events" (completed only,
   newest first). A live event card's matches are open, in two groups:
@@ -114,7 +132,12 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   the viewed team in slot 1 of
   its own alliance and uses each team's OPR at that event where it played it,
   else its season latest. It has two Red and two Blue team slots, each loading
-  the team's `/api/team/:n/summary`, and a prediction from the OPR sums. Each
+  the team's `/api/team/:n/summary` and then its live and completed events in
+  parallel (`Promise.allSettled`; a failed event is left out, and the slot is ready
+  once all have settled), with the season latest from `seasonNumbers` (and the
+  same left-out note when any event failed and the slot isn't using an OPR
+  "at this event"), and a
+  prediction from the OPR sums. Each
   alliance panel shows each team's total, auto and teleop OPR, the alliance
   sums, and rule-based strategy notes grouped as Game plan, Autonomous, Teleop
   and Defense, with the thresholds as named constants in `app.js`

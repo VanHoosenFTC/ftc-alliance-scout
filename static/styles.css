@@ -105,6 +105,7 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .stat .value { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .stat .sub { font-size: 13px; color: var(--muted); }
 .opr-rank { margin: -16px 0 28px; font-size: 13px; color: var(--muted); }
+.stats-note { margin-bottom: 8px; font-size: 13px; }
 
 .section-title { display: flex; align-items: center; gap: 8px; margin: 24px 0 10px; font-size: 18px; }
 .count { font-size: 13px; color: var(--muted); font-weight: 400; }
@@ -119,6 +120,8 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .event-stats { display: flex; gap: 18px; text-align: right; font-variant-numeric: tabular-nums; }
 .event-stats .k { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: .4px; }
 .event-stats .v { font-weight: 700; font-size: 17px; }
+.event-load { font-size: 13px; }
+.event-load.error { color: var(--red-text); }
 .pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; margin-left: 6px; vertical-align: 2px; }
 .pill.live { background: var(--red); color: #fff; }
 .pill.upcoming { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
