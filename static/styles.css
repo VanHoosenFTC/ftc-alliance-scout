@@ -70,6 +70,7 @@ main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
   border-radius: 999px; padding: 1px 8px; margin-left: 6px; vertical-align: middle;
 }
 .admin-status-error { color: var(--red-text); border-color: var(--red-text); }
+.admin-error { color: var(--red-text); }
 .admin-rows { margin: 0; }
 .admin-rows div {
   display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--border);

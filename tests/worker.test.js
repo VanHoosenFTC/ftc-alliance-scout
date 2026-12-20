@@ -914,7 +914,7 @@ describe("admin view", () => {
   it("a missing binding is a 200 naming TEAM_LIST, and a failed read shows only that key as read failed", async () => {
     let { status, body } = await send(`/api/${ADMIN}`, env({ ADMIN_PATH: ADMIN }));
     expect(status).toBe(200);
-    expect(body).toContain("The TEAM_LIST KV binding is missing");
+    expect(body).toContain('<p class="admin-error">The TEAM_LIST KV binding is missing');
 
     const kv = populated();
     const get = kv.get.bind(kv);

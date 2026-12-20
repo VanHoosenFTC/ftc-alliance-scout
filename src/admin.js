@@ -138,7 +138,7 @@ export async function adminPage(env) {
   const now = Date.now();
   let sections;
   if (!kv) {
-    sections = '<section class="card admin-section"><p class="error">The TEAM_LIST KV binding is missing, '
+    sections = '<section class="card admin-section"><p class="admin-error">The TEAM_LIST KV binding is missing, '
       + "so there is no walk state to show. Add it to wrangler.toml.</p></section>";
   } else {
     const { season, seasons } = config(env);
