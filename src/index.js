@@ -64,11 +64,11 @@ async function handle(url, env, ctx, calls, route, team, code) {
 }
 
 /** One scheduled run of the team-list walk, with one JSON log line; it never throws. */
-async function runTeamList(env, api) {
+async function runTeamList(env, api, calls) {
   const { season } = config(env);
   let result;
   try {
-    result = await refreshTeamList(api, env.TEAM_LIST, season);
+    result = await refreshTeamList(api, env.TEAM_LIST, season, calls);
   } catch (e) {
     result = { status: "error", pages: 0, nextPage: null, pageTotal: null, teams: 0, error: e.status ?? null };
   }
@@ -76,22 +76,26 @@ async function runTeamList(env, api) {
 }
 
 /** One scheduled run of the OPR walk, with one JSON log line; it never throws. */
-async function runOprRanks(env, api) {
+async function runOprRanks(env, api, calls) {
   const started = Date.now();
   let result;
   try {
-    result = await refreshOprRanks(api, env.TEAM_LIST, config(env).seasons);
+    result = await refreshOprRanks(api, env.TEAM_LIST, config(env).seasons, calls);
   } catch (e) {
     result = { season: null, status: "error", events: 0, eventsLeft: null, teams: null, error: e.status ?? null };
   }
   console.log(JSON.stringify({ task: "opr-rank", ...result, ms: Date.now() - started }));
 }
 
-/** The cron: both walks share one client, so together they stay within MAX_OUTBOUND subrequests. */
+/**
+ * The cron: both walks share one client, so together they stay within MAX_OUTBOUND subrequests. Its call
+ * list feeds each walk's lastRun record.
+ */
 async function runScheduled(env) {
-  const api = createClient(env);
-  await runTeamList(env, api);
-  await runOprRanks(env, api);
+  const calls = [];
+  const api = createClient(env, undefined, calls);
+  await runTeamList(env, api, calls);
+  await runOprRanks(env, api, calls);
 }
 
 export default {
