@@ -2,7 +2,7 @@
 // Workers KV, and the lookup of one team's rank among all teams by best event npOPR.
 
 import { ApiError } from "./ftc.js";
-import { computeOpr, eventStatus, isScored, parseDate, qualAlliances, round2, todayUtc } from "./summary.js";
+import { computeOpr, eventStatus, npQualAlliances, parseDate, round2, todayUtc } from "./summary.js";
 import { requireKv, runRecord } from "./teams.js";
 
 export const OPR_EVENTS_PER_RUN = 20; // event match fetches per scheduled run, besides the event list
@@ -18,13 +18,10 @@ export const oprWalkKey = (season) => `opr:${season}:walk`; // { version, listLo
 
 /**
  * Every team's npOPR (non-penalty OPR, as FTCScout ranks by) at one event from its match list, as
- * [[team, npOpr], ...]. An alliance's score without penalties is its final score less the other alliance's
- * scoreFoul, the points that alliance's fouls gave it.
+ * [[team, npOpr], ...], from the non-penalty alliance scores of npQualAlliances.
  */
 export function eventOprs(matches) {
-  const np = matches.map((m) => (isScored(m) ? { ...m, scoreRedFinal: m.scoreRedFinal - m.scoreBlueFoul,
-    scoreBlueFinal: m.scoreBlueFinal - m.scoreRedFoul } : m));
-  return [...computeOpr(qualAlliances(np))].map(([t, x]) => [t, round2(x)]);
+  return [...computeOpr(npQualAlliances(matches))].map(([t, x]) => [t, round2(x)]);
 }
 
 /** Whether one of the walk state's events is final: never in a state of another OPR_WALK_VERSION. */

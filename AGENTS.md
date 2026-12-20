@@ -15,7 +15,9 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   in `dateStart` order, has only its details and `status` (`code, name, type,
   remote, dateStart, dateEnd, venue, city, stateprov, country, status`).
   `/api/team/:n/event/:code` (`teamEvent`) returns one event's `eventSummary`:
-  record, rank, OPR (least squares over qualification match scores), the team's
+  record, rank, npOPR (`opr`, `oprRank`: least squares over the qualification
+  alliances from `npQualAlliances` in `summary.js`, each alliance's final score less
+  the other alliance's foul points; the walk's `eventOprs` uses the same helper), the team's
   match results, and `autoOpr`/`teleopOpr` from the same least squares over the
   qualification score details (`{season}/scores/{code}/qual`,
   `autoPoints`/`teleopPoints`, penalties excluded). `handle()` checks `:code`
@@ -27,7 +29,7 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `{season}/schedule/{code}?tournamentLevel=qual&teamNumber=<n>` (short TTL) and
   returns the team's scheduled qual matches with no score yet as
   `upcomingMatches`, sorted by `matchNumber`, each with `predictedRed`/
-  `predictedBlue`: the alliance sums of the teams' OPRs at that event, or `null`
+  `predictedBlue`: the alliance sums of the teams' npOPRs at that event, or `null`
   unless all four teams have one; every other event has `upcomingMatches: []`.
   Each event request is its own Worker invocation and costs at most 15
   subrequests on a cold cache: 3 for the events call, plus 9 for a completed
@@ -94,9 +96,10 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   2026-12-05 is over from 2026-12-09. A fetch makes an event final only when its grace
   period is over, and a final event is never fetched again; each fetch replaces the
   event's `oprs`. Each event's result is its npOPR (non-penalty OPR, what FTCScout
-  ranks by): `computeOpr` over its qual alliances (`qualAlliances` in `summary.js`)
-  with each alliance's score less the other alliance's `scoreRedFoul`/`scoreBlueFoul`,
-  so the season rank is by best npOPR (the team page's OPR still includes penalties).
+  ranks by): `computeOpr` over `npQualAlliances` (in `summary.js`, shared with the
+  team page), each alliance's score less the other alliance's `scoreRedFoul`/`scoreBlueFoul`
+  (a non-number counts as 0), so the season rank is by best npOPR, the same value the
+  team page shows.
   State lives in `TEAM_LIST` under `opr:<season>:walk` (`{ version, listLoadedAt,
   events: { code: { dateStart, dateEnd, fetchedAt, final, oprs } } }`, kept for good),
   and each team's best npOPR under `opr:<season>`
@@ -150,12 +153,15 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   response arrives, then its stats and matches, or that event's error message,
   and late responses from an older load are dropped by `homeToken`. Each result
   is merged into its entry in `lastSummary.events`. `seasonNumbers(events)` builds
-  the season record, best, latest (with auto/teleop) and average OPR and the event
+  the season record, best, latest (with auto/teleop) and average npOPR and the event
   counts in the browser from the events loaded so far; the stats grid and the
   chart are redrawn as each event arrives, with a "Loading N of M events…" note
   while any is pending, and a note saying how many events failed to load and are
-  left out of these numbers when any did. The team view shows an inline-SVG
-  OPR-by-event chart with each point's OPR labelled, then "Live events" (only
+  left out of these numbers when any did. Every total OPR value in the front end is
+  labelled "npOPR" (the stats cards "Best npOPR", whose sub-line "Non-penalty OPR,
+  quals" explains the term, and "Latest npOPR"; each event card; the chart; the
+  builder); auto and teleop keep their labels. The team view shows an inline-SVG
+  "npOPR by event" chart with each point's npOPR labelled, then "Live events" (only
   when an event is live), "Upcoming events" and "Past events" (completed only,
   newest first). A live event card's matches are open, in two groups:
   "Completed" (scored match rows) and "Upcoming" (`upcomingMatches` rows with the
@@ -168,7 +174,7 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `teamPath()` adds `?season=` to every team request (not search), and changing it
   reloads the current view. A top nav in the header has "My team" (the saved
   team's page, or the picker) and "Alliance builder". Directly under the team
-  view's stats cards, `oprRank` shows as "OPR rank #167 of 6,236 teams · top 3% · best npOPR 98.3"
+  view's stats cards, `oprRank` shows as "npOPR rank #167 of 6,236 teams · top 3% · best npOPR 98.3"
   (numbers formatted with `toLocaleString("en-US")`), and nothing when it is `null`;
   `show(view)` hides it on the loading and error views and marks the active item
   with `aria-current="page"`. Below the rank line (or in its place when there is no
@@ -183,18 +189,18 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   world rank yet". The season picker leaves the History view alone, and its Back
   reloads the team page when the picked season changed meanwhile. The alliance builder view (`view-alliance`) opens
   empty from the nav's "Alliance builder" item, with no event, so every team uses
-  its season-latest OPR; or from any match row in an event's "Matches" list
+  its season-latest npOPR; or from any match row in an event's "Matches" list
   (completed or upcoming), which prefills the match's red and blue teams with
   the viewed team in slot 1 of
-  its own alliance and uses each team's OPR at that event where it played it,
+  its own alliance and uses each team's npOPR at that event where it played it,
   else its season latest. It has two Red and two Blue team slots, each loading
   the team's `/api/team/:n/summary` and then its live and completed events in
   parallel (`Promise.allSettled`; a failed event is left out, and the slot is ready
   once all have settled), with the season latest from `seasonNumbers` (and the
   same left-out note when any event failed and the slot isn't using an OPR
   "at this event"), and a
-  prediction from the OPR sums. Each
-  alliance panel shows each team's total, auto and teleop OPR, the alliance
+  prediction from the npOPR sums. Each
+  alliance panel shows each team's npOPR, auto and teleop OPR, the alliance
   sums, and rule-based strategy notes grouped as Game plan, Autonomous, Teleop
   and Defense, with the thresholds as named constants in `app.js`
   (`WEAK_AUTO_RATIO`, `DEFENSE_RATIO`).

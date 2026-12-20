@@ -74,6 +74,17 @@ export function qualAlliances(matches) {
   return alliances;
 }
 
+/**
+ * qualAlliances with non-penalty scores (npOPR, as FTCScout ranks by): each alliance's final score less the
+ * other alliance's scoreFoul, the points that alliance's fouls gave it. A foul field that isn't a number counts as 0.
+ */
+export function npQualAlliances(matches) {
+  const foul = (x) => (typeof x === "number" ? x : 0);
+  return qualAlliances(matches.map((m) => (isScored(m) ? { ...m,
+    scoreRedFinal: m.scoreRedFinal - foul(m.scoreBlueFoul),
+    scoreBlueFinal: m.scoreBlueFinal - foul(m.scoreRedFoul) } : m)));
+}
+
 /** ISO date or datetime (optional trailing Z) → "YYYY-MM-DD", or null. */
 export function parseDate(s) {
   if (!s) return null;
@@ -183,8 +194,8 @@ export async function eventSummary(api, season, ev, team, today) {
   out.record = { wins: w, losses: l, ties: t };
   out.matches = played.sort((x, y) => (x.level !== "Qual") - (y.level !== "Qual"));
 
-  // OPR from qualification matches (standard practice)
-  const oprs = computeOpr(qualAlliances(scored));
+  // npOPR (non-penalty OPR) from qualification matches
+  const oprs = computeOpr(npQualAlliances(scored));
   if (oprs.has(team)) {
     out.opr = round2(oprs.get(team));
     const ordered = [...oprs.values()].sort((x, y) => y - x);
@@ -248,7 +259,7 @@ export async function eventSummary(api, season, ev, team, today) {
       if (red.includes(team)) [alliance, own, other] = ["red", red, blue];
       else if (blue.includes(team)) [alliance, own, other] = ["blue", blue, red];
       else continue;
-      // Predicted scores are alliance OPR sums, only when every team has an OPR at this event
+      // Predicted scores are alliance npOPR sums, only when every team has an npOPR at this event
       const known = red.length && blue.length && [...red, ...blue].every((n) => oprs.has(n));
       // A negative OPR counts as 0 in the prediction; each team's own OPR stays signed
       const sum = (ts) => round2(ts.reduce((s, n) => s + Math.max(0, oprs.get(n)), 0));

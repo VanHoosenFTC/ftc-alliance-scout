@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { API_BASE, ApiError, createClient } from "../src/ftc.js";
 import {
-  allianceTeams, computeOpr, eventStatus, eventSummary, isScored, parseDate, solveLinear,
+  allianceTeams, computeOpr, eventStatus, eventSummary, isScored, npQualAlliances, parseDate, solveLinear,
   teamEvent, teamInfo, teamSummary, todayUtc,
 } from "../src/summary.js";
 import {
@@ -57,6 +57,17 @@ describe("match helpers", () => {
     expect(isScored(started)).toBe(true);
   });
 
+  it("npQualAlliances takes each alliance's foul points off the other alliance's final score", () => {
+    const m = match([1, 2], [3, 4], 100, 50, { fouls: [5, 15] });
+    const missing = { ...match([1, 3], [2, 4], 60, 40), scoreRedFoul: undefined, scoreBlueFoul: null };
+    const unscored = match([1, 2], [3, 4], null, null, { posted: false, fouls: [5, 15] });
+    const playoff = match([1, 2], [3, 4], 80, 20, { level: "PLAYOFF", fouls: [5, 15] });
+    expect(npQualAlliances([m, missing, unscored, playoff])).toEqual([
+      [[1, 2], 85], [[3, 4], 45], [[1, 3], 60], [[2, 4], 40],
+    ]);
+    expect(m.scoreRedFinal).toBe(100); // the input match is not changed
+  });
+
   it("parseDate", () => {
     expect(parseDate("2026-11-01T00:00:00")).toBe("2026-11-01");
     expect(parseDate("2026-11-01T00:00:00Z")).toBe("2026-11-01");
@@ -104,6 +115,24 @@ describe("eventSummary", () => {
     expect(s.oprRank).toBeGreaterThanOrEqual(1);
     expect(s.oprRank).toBeLessThanOrEqual(5);
     expect(s.city).toBe("Rochester");
+  });
+
+  it("opr and oprRank are npOPR; match scores and the record keep penalties", async () => {
+    const fouls = [[5, 15], [20, 0], [10, 10], [0, 25], [30, 5]];
+    const finals = [[100, 50], [40, 90], [70, 70], [60, 80], [55, 45]];
+    const pairs = [[[1, 2], [3, 4]], [[3, 1], [2, 4]], [[1, 4], [2, 3]], [[2, 3], [1, 4]], [[2, 4], [3, 5]]];
+    const fouled = pairs.map(([r, b], i) => match(r, b, ...finals[i], { fouls: fouls[i] }));
+    const clean = pairs.map(([r, b], i) => match(r, b, finals[i][0] - fouls[i][1], finals[i][1] - fouls[i][0]));
+    const withPenalties = pairs.map(([r, b], i) => match(r, b, ...finals[i]));
+    const run = (matches) => eventSummary(fakeApi({ matches, rankings: [] }), 2026, EVENT_PAST, 1, TODAY);
+    const [s, np, raw] = await Promise.all([run(fouled), run(clean), run(withPenalties)]);
+    expect(s.opr).toBe(np.opr);
+    expect(s.oprRank).toBe(np.oprRank);
+    expect(s.teamCount).toBe(np.teamCount);
+    expect(s.opr).not.toBe(raw.opr); // penalties would change it
+    expect(s.matches.map((m) => [m.redScore, m.blueScore])).toEqual(finals.slice(0, 4));
+    expect(s.record).toEqual(raw.record);
+    expect(s.record).toEqual({ wins: 2, losses: 1, ties: 1 });
   });
 
   it("has the expected fields and defaults", async () => {
@@ -329,6 +358,20 @@ describe("live event upcoming matches", () => {
     expect(m.predictedRed).toBe(round(0 + truth[4]));
     expect(m.predictedBlue).toBe(round(truth[2] + truth[3]));
     expect([m.predictedRed, m.predictedBlue]).toEqual([40.5, 50.25]);
+  });
+
+  it("predicts npOPR sums when the scored matches have fouls", async () => {
+    // Each alliance's final adds the other alliance's foul points; npOPRs stay exactly TRUTH
+    const fouls = [[5, 12], [0, 30], [18, 7]];
+    const matches = [[[1, 2], [3, 4], 1], [[1, 3], [2, 4], 2], [[1, 4], [2, 3], 3]]
+      .map(([r, b, n], i) => match(r, b, sum(r) + fouls[i][1], sum(b) + fouls[i][0],
+        { matchNumber: n, fouls: fouls[i] }));
+    const api = fakeApi({ matches, schedule: [scheduled(9, [1, 4], [2, 3])] });
+    const s = await eventSummary(api, 2026, EVENT_LIVE, 1, TODAY);
+    expect(s.opr).toBe(TRUTH[1]);
+    const [m] = s.upcomingMatches;
+    expect([m.predictedRed, m.predictedBlue]).toEqual([round(TRUTH[1] + TRUTH[4]), round(TRUTH[2] + TRUTH[3])]);
+    expect(s.matches[0]).toMatchObject({ redScore: sum([1, 2]) + 12, blueScore: sum([3, 4]) + 5 });
   });
 
   it("predictions are null when any team lacks an OPR or an alliance is empty", async () => {

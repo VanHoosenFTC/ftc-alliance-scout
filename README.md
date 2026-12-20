@@ -14,26 +14,27 @@ Self-scouting:
 - **Team picker** with autocomplete by team number or name. Your team is saved in
   `localStorage`, so the app opens on it next time.
 - **Top nav** with "My team" and "Alliance builder".
-- **Team page** with the season record and OPR, the team's **season OPR rank** against
-  all teams by best npOPR (for example "OPR rank #167 of 6,236 teams · top 3% · best npOPR 98.3"), and an
-  **OPR-by-event chart** with labelled points.
+- **Team page** with the season record and npOPR (non-penalty OPR), the team's
+  **season npOPR rank** against all teams by best npOPR (for example
+  "npOPR rank #167 of 6,236 teams · top 3% · best npOPR 98.3"), and an
+  **npOPR-by-event chart** with labelled points.
 - **OPR history view**, opened from the "OPR history" link under the rank line: the
   team's world OPR rank in every supported season, as a percentile chart (best at the
-  top, a gap for a season without a rank), a table of rank, best OPR and event per
+  top, a gap for a season without a rank), a table of rank, best npOPR and event per
   season, and the team's best season.
-- **Past events**, newest first, each with the team's rank, record, OPR and match
+- **Past events**, newest first, each with the team's rank, record, npOPR and match
   results. **Upcoming events** are listed too.
 - **Live events**, shown only while one is live, with the event's completed matches.
 
 Strategy:
 
 - **Upcoming-match predictions**: a live event card lists the team's upcoming
-  qualification matches, each with a predicted score from the OPRs at that event.
+  qualification matches, each with a predicted score from the npOPRs at that event.
 - **Alliance builder** with two Red and two Blue slots. Open it empty from the nav, or
-  prefilled from any match row. Each panel shows every team's total, auto and teleop
+  prefilled from any match row. Each panel shows every team's npOPR, auto and teleop
   OPR, plus the alliance sums.
 - **Prediction bar**: a predicted score for each alliance with a red/blue bar.
-- **Strategy notes** for each alliance, rule-based from the OPRs and grouped as
+- **Strategy notes** for each alliance, rule-based from the npOPRs and grouped as
   Game plan, Autonomous, Teleop and Defense.
 
 ## Run it locally
@@ -147,10 +148,14 @@ For maintainers: run `/factory run` in Claude Code to build the labeled issues;
   each API request writes one JSON log line, readable in Workers Logs or `npx wrangler tail`.
 - On first visit you choose a team, which is saved in `localStorage`. After that the app
   opens on that team's home page.
-- **OPR** is calculated per event by least squares over qualification match final
-  scores, because the FTC API doesn't provide it. It can be negative, because it is a
-  least-squares estimate. Displayed OPR numbers keep their sign, but predicted scores
-  (builder and upcoming matches) and strategy notes count a negative OPR as 0.
+- **OPR** is calculated per event by least squares over qualification match
+  non-penalty scores (each alliance's final score less the points the other alliance's
+  fouls gave it), because the FTC API doesn't provide it, so the app shows it as
+  **npOPR**. Match scores and records still include penalties. Auto and teleop OPR use
+  the score details' auto and teleop points, which leave penalties out. OPR can be
+  negative, because it is a least-squares estimate. Displayed npOPR numbers keep their
+  sign, but predicted scores (builder and upcoming matches) and strategy notes count a
+  negative npOPR as 0.
 - **Season OPR rank** compares a team's best event npOPR (OPR without penalty points, as
   FTCScout ranks) this season with every other team's. A scheduled job computes every
   team's npOPR at every event of the season into
@@ -168,8 +173,8 @@ For maintainers: run `/factory run` in Claude Code to build the labeled issues;
 |---|---|
 | `GET /api/config` | Default season, the supported `seasons`, and whether credentials are configured |
 | `GET /api/team/:num` | Team info (also checks the team is registered) |
-| `GET /api/team/:num/summary` | Team info and the season's events in date order, each with its details and `status` (`upcoming`, `live` or `completed`) but no stats; `oprRank` is the team's season rank by best event OPR (`{ rank, of, topPercent, bestOpr, event }`), or `null` until the scheduled job has ranked the team. It makes two FTC calls however many events there are |
-| `GET /api/team/:num/event/:code` | One of the team's events: details, status, rank, record, OPR, auto/teleop OPR and the team's matches; a live event also lists `upcomingMatches` with predicted scores. `:code` must be 1 to 16 letters or digits (else 400) and is matched without regard to case against the team's own event list (404 when the team isn't listed at it). The team page and the alliance builder request each live and completed event this way, in parallel |
+| `GET /api/team/:num/summary` | Team info and the season's events in date order, each with its details and `status` (`upcoming`, `live` or `completed`) but no stats; `oprRank` is the team's season rank by best event npOPR (`{ rank, of, topPercent, bestOpr, event }`), or `null` until the scheduled job has ranked the team. It makes two FTC calls however many events there are |
+| `GET /api/team/:num/event/:code` | One of the team's events: details, status, rank, record, npOPR (`opr`, and `oprRank` at the event), auto/teleop OPR and the team's matches; a live event also lists `upcomingMatches` with predicted scores (npOPR sums). `:code` must be 1 to 16 letters or digits (else 400) and is matched without regard to case against the team's own event list (404 when the team isn't listed at it). The team page and the alliance builder request each live and completed event this way, in parallel |
 | `GET /api/team/:num/history` | The team's season OPR rank in every supported season, newest first: `{ team, seasons: [{ season, rank, of, topPercent, bestOpr, event }] }`, with every field but `season` `null` where the team has no rank. One KV read per season and no FTC calls; it ignores `?season=` beyond validating it |
 | `GET /api/teams/search?q=` | Teams in the current season only, by number prefix or name substring; up to 10 results. Returns 503 until the scheduled job has loaded the team list for the first time |
 
