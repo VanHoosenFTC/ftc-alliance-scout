@@ -155,7 +155,8 @@ For maintainers: run `/factory run` in Claude Code to build the labeled issues;
 |---|---|
 | `GET /api/config` | Default season, the supported `seasons`, and whether credentials are configured |
 | `GET /api/team/:num` | Team info (also checks the team is registered) |
-| `GET /api/team/:num/summary` | Team, season stats, and past, live and upcoming events with rank, record, OPR and auto/teleop OPR; a live event also lists `upcomingMatches` with predicted scores; `oprRank` is the team's season rank by best event OPR (`{ rank, of, topPercent, bestOpr, event }`), or `null` until the scheduled job has ranked the team |
+| `GET /api/team/:num/summary` | Team info and the season's events in date order, each with its details and `status` (`upcoming`, `live` or `completed`) but no stats; `oprRank` is the team's season rank by best event OPR (`{ rank, of, topPercent, bestOpr, event }`), or `null` until the scheduled job has ranked the team. It makes two FTC calls however many events there are |
+| `GET /api/team/:num/event/:code` | One of the team's events: details, status, rank, record, OPR, auto/teleop OPR and the team's matches; a live event also lists `upcomingMatches` with predicted scores. `:code` must be 1 to 16 letters or digits (else 400) and is matched without regard to case against the team's own event list (404 when the team isn't listed at it). The team page and the alliance builder request each live and completed event this way, in parallel |
 | `GET /api/teams/search?q=` | Teams in the current season only, by number prefix or name substring; up to 10 results. Returns 503 until the scheduled job has loaded the team list for the first time |
 
 Add `?season=YYYY` to the team endpoints to use a different season. Only the supported
