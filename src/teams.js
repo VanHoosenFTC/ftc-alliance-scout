@@ -10,7 +10,7 @@ export const TEAM_SEARCH_LIMIT = 10;
 export const listKey = (season) => `teams:${season}`; // { loadedAt, teams }: the complete list
 export const walkKey = (season) => `teams:${season}:walk`; // { startedAt, nextPage, pageTotal, teams }
 
-function requireKv(kv) {
+export function requireKv(kv) {
   if (!kv) throw new ApiError(503, "The TEAM_LIST KV binding is missing. Add it to wrangler.toml.");
   return kv;
 }

@@ -5,7 +5,7 @@ import { ApiError, MAX_OUTBOUND } from "./ftc.js";
 // Worst-case subrequests for one event's stats: 3 per call (cache match, fetch, put)
 const EVENT_COST = { live: 12, completed: 9 };
 const get = (obj, key) => obj[key] ?? null;
-const round2 = (x) => Number(x.toFixed(2));
+export const round2 = (x) => Number(x.toFixed(2));
 const isQual = (m) => ["QUALIFICATION", "QUAL"].includes((m.tournamentLevel || "").toUpperCase());
 const isPractice = (m) => (m.tournamentLevel || "").toUpperCase() === "PRACTICE";
 
@@ -61,6 +61,19 @@ export function allianceTeams(match, color) {
 export function isScored(match) {
   return match.scoreRedFinal != null && match.scoreBlueFinal != null
     && Boolean(match.postResultTime || match.actualStartTime);
+}
+
+/** [teamNumbers, score] pairs for computeOpr from the scored, non-practice qualification matches. */
+export function qualAlliances(matches) {
+  const alliances = [];
+  for (const m of matches) {
+    if (!isScored(m) || isPractice(m) || !isQual(m)) continue;
+    for (const [color, key] of [["red", "scoreRedFinal"], ["blue", "scoreBlueFinal"]]) {
+      const ts = allianceTeams(m, color);
+      if (ts.length) alliances.push([ts, m[key]]);
+    }
+  }
+  return alliances;
 }
 
 /** ISO date or datetime (optional trailing Z) → "YYYY-MM-DD", or null. */
@@ -166,15 +179,7 @@ export async function eventSummary(api, season, ev, team, today) {
   out.matches = played.sort((x, y) => (x.level !== "Qual") - (y.level !== "Qual"));
 
   // OPR from qualification matches (standard practice)
-  const alliances = [];
-  for (const m of scored) {
-    if (!isQual(m)) continue;
-    for (const [color, key] of [["red", "scoreRedFinal"], ["blue", "scoreBlueFinal"]]) {
-      const ts = allianceTeams(m, color);
-      if (ts.length) alliances.push([ts, m[key]]);
-    }
-  }
-  const oprs = computeOpr(alliances);
+  const oprs = computeOpr(qualAlliances(scored));
   if (oprs.has(team)) {
     out.opr = round2(oprs.get(team));
     const ordered = [...oprs.values()].sort((x, y) => y - x);

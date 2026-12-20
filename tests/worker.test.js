@@ -44,6 +44,18 @@ const noUpstream = () => serveUpstream(() => { throw new Error("no calls"); });
 const teamListKv = (teams, loadedAt = 1) =>
   new FakeKV({ "teams:2026": JSON.stringify({ loadedAt, teams: teams.map(trimTeam) }) });
 
+/** A complete OPR walk for every season, so the OPR walk makes no calls and no writes. */
+const OPR_IDLE = Object.fromEntries([2026, 2025, 2024].map((season) => [`opr:${season}:walk`, JSON.stringify({
+  listLoadedAt: 0,
+  events: { DONE: { dateStart: "2020-01-01", dateEnd: "2020-01-01", fetchedAt: 1, final: true, oprs: [] } },
+})]));
+
+/** A TEAM_LIST namespace with the OPR walk idle, plus the entries of `kv` (a FakeKV) when given. */
+const quietKv = (kv) => new FakeKV({ ...OPR_IDLE, ...Object.fromEntries(kv?.store ?? []) });
+
+/** The team-list log lines written since the last call. */
+const teamListLines = () => logLines().filter((l) => l.task === "team-list");
+
 /** Fire the scheduled handler with a fake event and ctx, and wait for its waitUntil work. */
 async function runScheduled(e) {
   const pending = [];
@@ -451,7 +463,7 @@ describe("request log", () => {
 
 describe("scheduled team-list walk", () => {
   const pages100 = Array.from({ length: 100 }, (_, i) => [team(1000 + i, `Team ${i}`)]);
-  const staleList = () => teamListKv([team(1, "Old")], 0); // loadedAt 0: long past TEAM_LIST_REFRESH
+  const staleList = () => quietKv(teamListKv([team(1, "Old")], 0)); // loadedAt 0: long past TEAM_LIST_REFRESH
 
   it("a 100-page walk takes three runs of at most 40 fetches; only the last writes the complete list", async () => {
     const fetch = serveUpstream(pagedTeams(pages100, 100));
@@ -476,12 +488,12 @@ describe("scheduled team-list walk", () => {
     const { teams } = await kv.get("teams:2026", "json");
     expect(teams.map((t) => t.number)).toEqual(Array.from({ length: 100 }, (_, i) => 1000 + i));
     expect(kv.store.has("teams:2026:walk")).toBe(false);
-    expect(logLines().map((l) => l.status)).toEqual(["partial", "partial", "complete"]);
+    expect(teamListLines().map((l) => l.status)).toEqual(["partial", "partial", "complete"]);
   });
 
   it("a single run stores the trimmed records with no schoolName and removes the walk key", async () => {
     serveUpstream(pagedTeams([[team(7, "Seven", "Seven Full"), team(8, "Eight", "Eight")]], 1));
-    const kv = new FakeKV();
+    const kv = quietKv();
     await runScheduled(env({ TEAM_LIST: kv }));
     const raw = kv.store.get("teams:2026");
     expect(typeof raw).toBe("string");
@@ -518,7 +530,7 @@ describe("scheduled team-list walk", () => {
     expect(fetch.mock.calls[0][0]).toBe(`${API_BASE}/2026/teams?page=41`);
     await runScheduled(e);
     expect((await kv.get("teams:2026", "json")).teams).toHaveLength(100);
-    const lines = logLines();
+    const lines = teamListLines();
     expect(lines.map((l) => [l.status, l.error])).toEqual([["partial", null], ["error", 500], ["partial", null],
       ["complete", null]]);
     expect(lines[1]).toMatchObject({ pages: 20, nextPage: 41, pageTotal: 100, teams: 40 });
@@ -531,7 +543,7 @@ describe("scheduled team-list walk", () => {
     await runScheduled(env({ FTC_API_USERNAME: "", FTC_API_TOKEN: "", TEAM_LIST: kv }));
     expect(kv.writes).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
-    expect(logLines()[0]).toMatchObject({ status: "error", error: 503, pages: 1 }); // the attempt counts
+    expect(teamListLines()[0]).toMatchObject({ status: "error", error: 503, pages: 1 }); // the attempt counts
   });
 
   it("an empty walk leaves the list unchanged", async () => {
@@ -541,17 +553,17 @@ describe("scheduled team-list walk", () => {
     await runScheduled(env({ TEAM_LIST: kv }));
     expect(kv.store.get("teams:2026")).toBe(old);
     expect(kv.writes).toEqual([["delete", "teams:2026:walk"]]);
-    expect(logLines()[0]).toMatchObject({ status: "complete", teams: 0 });
+    expect(teamListLines()[0]).toMatchObject({ status: "complete", teams: 0 });
   });
 
   it("a fresh list causes zero fetches and zero writes; a stale one starts a walk", async () => {
     const fetch = serveUpstream(pagedTeams([[team(5, "Five")]], 1));
     const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
-    const kv = teamListKv([team(1), team(2)], 1_000_000 - (TEAM_LIST_REFRESH * 1000 - 1));
+    const kv = quietKv(teamListKv([team(1), team(2)], 1_000_000 - (TEAM_LIST_REFRESH * 1000 - 1)));
     await runScheduled(env({ TEAM_LIST: kv }));
     expect(fetch).not.toHaveBeenCalled();
     expect(kv.writes).toEqual([]);
-    expect(logLines()[0]).toEqual({ task: "team-list", season: 2026, status: "fresh", pages: 0, nextPage: null,
+    expect(teamListLines()[0]).toEqual({ task: "team-list", season: 2026, status: "fresh", pages: 0, nextPage: null,
       pageTotal: null, teams: 2, error: null });
 
     clock.mockReturnValue(1_000_001);
@@ -564,18 +576,18 @@ describe("scheduled team-list walk", () => {
     serveUpstream(pagedTeams([[team(1)], [team(2)]], 2));
     const match = vi.spyOn(caches.default, "match");
     const put = vi.spyOn(caches.default, "put");
-    await runScheduled(env({ TEAM_LIST: new FakeKV() }));
+    await runScheduled(env({ TEAM_LIST: quietKv() }));
     expect(match).not.toHaveBeenCalled();
     expect(put).not.toHaveBeenCalled();
   });
 
   it("writes one log line with exactly the documented keys and no credentials", async () => {
-    const e = env({ FTC_API_USERNAME: "scout-user", FTC_API_TOKEN: "sekret-token", TEAM_LIST: new FakeKV() });
+    const e = env({ FTC_API_USERNAME: "scout-user", FTC_API_TOKEN: "sekret-token", TEAM_LIST: quietKv() });
     serveUpstream(pagedTeams([[team(1)], [team(2)]], 2));
     await runScheduled(e);
     serveUpstream(() => { throw new ApiError(401, "bad"); });
     await runScheduled({ ...e, TEAM_LIST: staleList() });
-    const lines = logLines();
+    const lines = teamListLines();
     expect(lines).toHaveLength(2);
     for (const line of lines) {
       expect(Object.keys(line)).toEqual(["task", "season", "status", "pages", "nextPage", "pageTotal", "teams",
@@ -597,8 +609,95 @@ describe("scheduled team-list walk", () => {
     const broken = { get: vi.fn(async () => { throw new Error("kv down"); }) };
     await runScheduled(env({ TEAM_LIST: broken }));
     expect(fetch).not.toHaveBeenCalled();
-    const lines = logLines();
+    const lines = teamListLines();
     expect(lines.map((l) => [l.status, l.error])).toEqual([["error", 503], ["error", null]]);
+    expect(JSON.stringify(lines)).not.toContain("kv down");
+  });
+});
+
+describe("season OPR rank", () => {
+  const ranked = () => new FakeKV({ "opr:2026": JSON.stringify({ season: 2026, updatedAt: 0,
+    teams: [[25819, 150, "X"], [1, 200, "Y"], [2, 100, "Z"]] }) });
+
+  it("the summary has oprRank for a stored team and null otherwise, at the top level", async () => {
+    serveUpstream(fakeApi());
+    let { status, body } = await get("/api/team/1/summary", env({ TEAM_LIST: ranked() }));
+    expect(status).toBe(200);
+    const s = JSON.parse(body);
+    expect(s.oprRank).toEqual({ rank: 1, of: 3, topPercent: 34, bestOpr: 200, event: "Y" });
+    expect(s.team.number).toBe(1);
+    expect(s.events.every((e) => e.oprRank === null || typeof e.oprRank === "number")).toBe(true);
+
+    ({ status, body } = await get("/api/team/1/summary?season=2025", env({ TEAM_LIST: ranked() })));
+    expect(status).toBe(200);
+    expect(JSON.parse(body).oprRank).toBeNull();
+    ({ body } = await get("/api/team/1/summary", env({ TEAM_LIST: new FakeKV() })));
+    expect(JSON.parse(body).oprRank).toBeNull();
+  });
+
+  it("the summary is still 200 with oprRank null when TEAM_LIST is missing or get throws", async () => {
+    serveUpstream(fakeApi());
+    const { body: plain } = await get("/api/team/1/summary", env({ TEAM_LIST: new FakeKV() }));
+    for (const e of [env(), env({ TEAM_LIST: { get: vi.fn(async () => { throw new Error("kv down"); }) } })]) {
+      const { status, body } = await get("/api/team/1/summary", e);
+      expect(status).toBe(200);
+      expect(JSON.parse(body)).toEqual(JSON.parse(plain));
+      expect(JSON.parse(body).oprRank).toBeNull();
+    }
+  });
+
+  it("a scheduled run logs a team-list line, then an opr-rank line with exactly the documented keys", async () => {
+    serveUpstream(async (path, params) => {
+      if (path === "2026/teams") return { teams: [team(1)], pageTotal: 1 };
+      if (path === "2026/events") return { events: [EVENT_PAST] };
+      if (path === "2026/matches/USMIQ1") return { matches: MATCHES };
+      throw new Error(`unexpected ${path} ${JSON.stringify(params)}`);
+    });
+    const kv = new FakeKV();
+    await runScheduled(env({ FTC_API_USERNAME: "scout-user", FTC_API_TOKEN: "sekret-token", TEAM_LIST: kv }));
+    const lines = logLines();
+    expect(lines.map((l) => l.task)).toEqual(["team-list", "opr-rank"]);
+    expect(Object.keys(lines[1])).toEqual(["task", "season", "status", "events", "eventsLeft", "teams", "error",
+      "ms"]);
+    expect(lines[1]).toMatchObject({ season: 2026, status: "done", events: 1, eventsLeft: 0, teams: 5, error: null });
+    expect(typeof lines[1].ms).toBe("number");
+    expect(JSON.parse(kv.store.get("opr:2026")).teams).toHaveLength(5);
+    const text = JSON.stringify(lines);
+    for (const secret of ["scout-user", "sekret-token", btoa("scout-user:sekret-token")]) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  it("the two walks together make no more than 50 upstream calls", async () => {
+    const events = Array.from({ length: 20 }, (_, i) => ({ ...EVENT_PAST, code: `EV${i}` }));
+    const teams = pagedTeams(Array.from({ length: 100 }, (_, i) => [team(1000 + i)]), 100);
+    const fetch = serveUpstream(async (path, params) => {
+      if (path === "2026/events") return { events };
+      if (path.startsWith("2026/matches/")) return { matches: MATCHES };
+      return teams(path, params);
+    });
+    const kv = new FakeKV();
+    await runScheduled(env({ TEAM_LIST: kv }));
+    const urls = fetch.mock.calls.map(([url]) => url);
+    expect(urls).toHaveLength(50);
+    expect(urls.filter((u) => u.includes("/teams?"))).toHaveLength(40);
+    expect(urls.filter((u) => u.includes("/matches/"))).toHaveLength(9);
+    expect(logLines()[1]).toMatchObject({ task: "opr-rank", status: "partial", events: 9, eventsLeft: 11 });
+
+    fetch.mockClear();
+    await runScheduled(env({ TEAM_LIST: kv })); // team list: 40 more pages; OPR: 10 events, no list call
+    expect(fetch.mock.calls).toHaveLength(50);
+  });
+
+  it("an OPR walk error or a missing binding is logged and never thrown, after the team-list line", async () => {
+    noUpstream();
+    await runScheduled(env());
+    const broken = { get: vi.fn(async () => { throw new Error("kv down"); }) };
+    await runScheduled(env({ TEAM_LIST: broken }));
+    const lines = logLines();
+    expect(lines.map((l) => [l.task, l.status, l.error])).toEqual([["team-list", "error", 503],
+      ["opr-rank", "error", 503], ["team-list", "error", null], ["opr-rank", "error", null]]);
+    expect(lines[1]).toMatchObject({ season: null, events: 0 });
     expect(JSON.stringify(lines)).not.toContain("kv down");
   });
 });
