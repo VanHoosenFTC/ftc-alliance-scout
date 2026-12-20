@@ -1,6 +1,7 @@
 // ftc-alliance-scout Worker: the /api/* routes, plus the scheduled team-list and OPR walks into KV;
 // everything else is served from static/ by Workers assets.
 
+import { adminPage, safeEqual } from "./admin.js";
 import { ApiError, config, createClient } from "./ftc.js";
 import { refreshOprRanks, seasonOprRank } from "./opr.js";
 import { teamEvent, teamInfo, teamSummary } from "./summary.js";
@@ -98,6 +99,12 @@ async function runScheduled(env) {
   await runOprRanks(env, api, calls);
 }
 
+/** The hidden admin view: a GET of exactly /api/<ADMIN_PATH>, and only when the secret is set. */
+function isAdmin(request, url, env) {
+  return typeof env.ADMIN_PATH === "string" && env.ADMIN_PATH !== "" && request.method === "GET"
+    && safeEqual(url.pathname, `/api/${env.ADMIN_PATH}`);
+}
+
 export default {
   scheduled(event, env, ctx) {
     ctx.waitUntil(runScheduled(env));
@@ -107,6 +114,12 @@ export default {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     const started = Date.now();
+    if (isAdmin(request, url, env)) {
+      const response = await adminPage(env);
+      // a fixed route name: the path is the secret, so it is never logged
+      console.log(JSON.stringify({ route: "admin", status: response.status, totalMs: Date.now() - started }));
+      return response;
+    }
     const { route, team, code } = matchRoute(url.pathname);
     const calls = []; // this request's FTC calls, for its log line
     let response;
@@ -117,8 +130,10 @@ export default {
       else response = json(500, { error: `Server error: ${e.message}` });
     }
 
-    // One JSON line per request for Workers Logs: no credentials, query strings or error text
-    const name = route ?? url.pathname;
+    // One JSON line per request for Workers Logs: no credentials, query strings or error text, and no
+    // unknown path that contains the admin secret (another method on it, or it plus a segment)
+    const secret = Boolean(env.ADMIN_PATH) && url.pathname.includes(env.ADMIN_PATH);
+    const name = route ?? (secret ? "(redacted)" : url.pathname);
     for (const call of calls.filter((c) => c.status === 429)) {
       console.warn(JSON.stringify({ msg: "FTC API rate limited (429)", route: name, path: call.path }));
     }
