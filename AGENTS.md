@@ -41,26 +41,50 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `MAX_OUTBOUND` (50): a cached call reserves 3 before it starts and gives back what
   it didn't use, below 3 left it only fetches, at 0 it throws a 503 `ApiError`, and
   `ftcGet.remaining()` returns what is left), `summary.js` holds the
-  analytics and summaries, and `teams.js` the team-list walk and search.
+  analytics and summaries, `teams.js` the team-list walk and search, and `opr.js`
+  the OPR walk and the season rank lookup.
   `index.js` writes one JSON log line per `/api/*` request (route, team, status,
-  time and each FTC call), plus a `console.warn` for each FTC 429, and one per
-  scheduled run (`task: "team-list"`); it never logs credentials.
+  time and each FTC call), plus a `console.warn` for each FTC 429, and two per
+  scheduled run (`task: "team-list"`, then `task: "opr-rank"` with `season`,
+  `status`, `events`, `eventsLeft`, `teams`, `error` and `ms`); it never logs
+  credentials.
   The team-list walk: each cron run fetches up to `TEAM_PAGES_PER_RUN` (40) pages of
   `{season}/teams`, saving its cursor and trimmed teams under the KV key
   `teams:<season>:walk`, and writes the complete list to `teams:<season>` only after
   the last page. A complete list younger than `TEAM_LIST_REFRESH` (6 hours) makes
   the run do nothing. Search reads only `teams:<season>`, never calls the FTC API,
   and returns 503 until the first walk finishes. There is no in-memory cache.
+  The OPR walk (`opr.js`) runs on the same cron after the team-list walk, with the
+  same FTC client, so the two walks together never make more than `MAX_OUTBOUND`
+  (50) subrequests. Each run works on the first season in `config(env).seasons`
+  (newest first) with work: it loads `{season}/events` when its walk state is
+  missing, or older than `OPR_EVENT_LIST_REFRESH` (6 hours) while some event isn't
+  final, then fetches `{season}/matches/{code}` (both `cache: false`) for up to
+  `OPR_EVENTS_PER_RUN` (10) due events while `api.remaining() >= 1`. An event is due
+  when it isn't final or upcoming and was never fetched, has ended since its last
+  fetch, or is live and was fetched over `OPR_LIVE_REFRESH` (1 hour) ago; one fetched
+  after it ended is final and never fetched again. Each event's result is the whole
+  `computeOpr` map over its qual alliances (`qualAlliances` in `summary.js`, shared
+  with `eventSummary`). State lives in `TEAM_LIST` under `opr:<season>:walk`
+  (`{ listLoadedAt, events: { code: { dateStart, dateEnd, fetchedAt, final, oprs } } }`,
+  kept for good), and each team's best OPR under `opr:<season>`
+  (`{ season, updatedAt, teams: [[number, bestOpr, code], ...] }`, best first). A run
+  makes at most 2 KV writes and none when it has nothing to do; an FTC error writes
+  nothing. `/api/team/:n/summary` adds a top-level `oprRank`
+  (`{ rank, of, topPercent, bestOpr, event }`, ties sharing a rank, `topPercent`
+  rounded up and at least 1) from one KV read in `seasonOprRank`, or `null` when the
+  key, the team or the binding is missing or the read fails; it never changes the
+  summary's status. It is separate from each event's in-event `oprRank`.
 - `wrangler.toml`: the Worker config. Workers static assets serve `static/` with a
   single-page-app fallback; only `/api/*` (and `/__scheduled`, so
   `--test-scheduled` can reach the cron handler) runs the Worker first. `[vars]` holds
   `FTC_SEASON`, `CACHE_TTL` and `CACHE_TTL_FINAL`; `[[kv_namespaces]]` binds the
-  `TEAM_LIST` namespace; `[triggers] crons` runs the team-list walk every 10 minutes;
+  `TEAM_LIST` namespace; `[triggers] crons` runs the team-list walk, then the OPR walk, every 10 minutes;
   `[observability]` enables Workers Logs. `[previews.vars]` and
   `[[previews.kv_namespaces]]` configure Workers Previews (one per branch): the same
   vars, and `TEAM_LIST` bound to the separate `PREVIEW_TEAM_LIST` namespace, which
   holds a one-time copy of production's `teams:<season>` because crons don't run in
-  Previews. Preview FTC secrets live in the Preview base config. Never point
+  Previews (so Previews have no `opr:<season>` and `oprRank` is `null` there). Preview FTC secrets live in the Preview base config. Never point
   `previews` at production resources.
 - `package.json`: dev tools only (`wrangler`, `vitest`, `@vitest/coverage-v8`),
   with `package-lock.json` committed.
@@ -79,7 +103,9 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   choice under the localStorage key `ftcScout.season` (next to `ftcScout.team`);
   `teamPath()` adds `?season=` to every team request (not search), and changing it
   reloads the current view. A top nav in the header has "My team" (the saved
-  team's page, or the picker) and "Alliance builder";
+  team's page, or the picker) and "Alliance builder". Directly under the team
+  view's stats cards, `oprRank` shows as "OPR rank #167 of 6,236 teams · top 3%"
+  (numbers formatted with `toLocaleString("en-US")`), and nothing when it is `null`;
   `show(view)` hides it on the loading and error views and marks the active item
   with `aria-current="page"`. The alliance builder view (`view-alliance`) opens
   empty from the nav's "Alliance builder" item, with no event, so every team uses
@@ -146,11 +172,13 @@ To run the tests on their own: `npm test`.
 - Keep `src/` free of runtime npm dependencies: Workers and Web-standard APIs only.
   Dev tools go in `devDependencies`.
 - Stay within the Workers free plan: Workers KV is allowed within its free-plan
-  limits (the `TEAM_LIST` namespace), but no paid bindings (Durable Objects, Queues,
+  limits (the `TEAM_LIST` namespace, which holds the team list and the OPR walk's
+  `opr:` keys), but no paid bindings (Durable Objects, Queues,
   D1, R2 and the like). Every invocation, request or scheduled run, makes at most 50
   subrequests, and every Cache API `match`/`put` counts as one alongside each
   `fetch` (`MAX_OUTBOUND`, enforced by the client in `src/ftc.js`;
-  `TEAM_PAGES_PER_RUN` in `src/teams.js` for the scheduled walk).
+  `TEAM_PAGES_PER_RUN` in `src/teams.js` and `OPR_EVENTS_PER_RUN` in `src/opr.js` for
+  the scheduled walks, which share one client).
 - The Worker reads credentials only from Worker secrets or `.dev.vars`, never from
   `wrangler.toml`.
 - Any string from the API that is rendered with `innerHTML` in `app.js` goes
