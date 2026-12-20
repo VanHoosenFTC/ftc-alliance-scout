@@ -83,11 +83,12 @@ describe("eventOprs", () => {
 });
 
 describe("refreshOprRanks", () => {
-  // 12 completed events, out of date order, plus one upcoming
-  const past = Array.from({ length: 12 }, (_, i) => ev(`P${String(i).padStart(2, "0")}`,
+  // two more completed events than a run fetches, out of date order, plus one upcoming
+  const past = Array.from({ length: OPR_EVENTS_PER_RUN + 2 }, (_, i) => ev(`P${String(i).padStart(2, "0")}`,
     `2026-10-${String(i + 1).padStart(2, "0")}`)).reverse();
   const future = ev("FUT", "2027-01-10");
   const byDate = past.map((e) => e.code).reverse();
+  const [left1, left2] = byDate.slice(OPR_EVENTS_PER_RUN); // the two events left after the first run
 
   it("first run: fetches the event list, then up to OPR_EVENTS_PER_RUN events by date, and writes both keys", async () => {
     const api = fakeApi({ events: [future, ...past] });
@@ -99,13 +100,14 @@ describe("refreshOprRanks", () => {
       expect(opts).toEqual({ cache: false });
     }
     expect(kv.writes.map(([op, key]) => [op, key])).toEqual([["put", "opr:2026:walk"], ["put", "opr:2026"]]);
-    expect(result).toEqual({ season: 2026, status: "partial", events: 10, eventsLeft: 2, teams: 4, error: null });
+    expect(result).toEqual({ season: 2026, status: "partial", events: OPR_EVENTS_PER_RUN, eventsLeft: 2, teams: 4,
+      error: null });
     const walk = await walkOf(kv);
     expect(walk.listLoadedAt).toBe(NOW);
     expect(Object.keys(walk.events).sort()).toEqual([...byDate, "FUT"].sort());
     expect(walk.events.P00).toEqual({ dateStart: "2026-10-01T00:00:00", dateEnd: "2026-10-01T00:00:00",
       fetchedAt: NOW, final: true, oprs: eventOprs(games(1)) });
-    expect(walk.events.P11).toMatchObject({ fetchedAt: null, final: false, oprs: [] });
+    expect(walk.events[left2]).toMatchObject({ fetchedAt: null, final: false, oprs: [] });
   });
 
   it("resumes on the next run, skipping upcoming events, then has nothing to do", async () => {
@@ -115,7 +117,7 @@ describe("refreshOprRanks", () => {
     api.mockClear();
     clock.mockReturnValue(NOW + 600_000);
     const result = await refreshOprRanks(api, kv, [2026], [], TODAY);
-    expect(paths(api)).toEqual(["2026/matches/P10", "2026/matches/P11"]); // no list call: it is fresh
+    expect(paths(api)).toEqual([`2026/matches/${left1}`, `2026/matches/${left2}`]); // no list call: it is fresh
     expect(result).toEqual({ season: 2026, status: "done", events: 2, eventsLeft: 0, teams: 4, error: null });
     expect((await walkOf(kv)).events.FUT).toMatchObject({ fetchedAt: null, final: false });
 
@@ -211,8 +213,9 @@ describe("refreshOprRanks", () => {
     await refreshOprRanks(api, kv, [2026], calls, TODAY);
     expect(kv.writes).toHaveLength(2);
     const walk = await walkOf(kv);
-    expect(walk.lastRun).toEqual({ startedAt: NOW, finishedAt: NOW, ms: 0, status: "partial", events: 10,
-      ftcCalls: 11, rateLimited: 0, ftcErrors: 0, subrequests: 13, kvWrites: 2 });
+    expect(walk.lastRun).toEqual({ startedAt: NOW, finishedAt: NOW, ms: 0, status: "partial",
+      events: OPR_EVENTS_PER_RUN, ftcCalls: OPR_EVENTS_PER_RUN + 1, rateLimited: 0, ftcErrors: 0,
+      subrequests: OPR_EVENTS_PER_RUN + 3, kvWrites: 2 });
     expect(walk.lastError).toBeNull();
     expect(Object.keys(walk)).toEqual(["version", "listLoadedAt", "events", "lastRun", "lastError"]);
     expect(walk.version).toBe(OPR_WALK_VERSION);
@@ -232,7 +235,7 @@ describe("refreshOprRanks", () => {
     const writes = kv.writes.length;
     const calls = [];
     const api = fakeApi({ events: [future, ...past], calls, matches: (code) => {
-      if (code === "P11") throw new ApiError(500, "boom");
+      if (code === left2) throw new ApiError(500, "boom");
       return games(1);
     } });
     clock.mockReturnValue(NOW + 600_000);
@@ -240,7 +243,7 @@ describe("refreshOprRanks", () => {
       eventsLeft: null, teams: null, error: 500 });
     expect(kv.writes.slice(writes).map(([op, key]) => [op, key])).toEqual([["put", "opr:2026:walk"]]);
     const after = await walkOf(kv);
-    expect(after.events).toEqual(saved.events); // P10 was fetched in this run but isn't kept
+    expect(after.events).toEqual(saved.events); // left1 was fetched in this run but isn't kept
     expect(after.listLoadedAt).toBe(NOW);
     expect(after.lastRun).toEqual({ startedAt: NOW + 600_000, finishedAt: NOW + 600_000, ms: 0, status: "error",
       events: 1, ftcCalls: 2, rateLimited: 0, ftcErrors: 1, subrequests: 2, kvWrites: 1 });
@@ -281,11 +284,25 @@ describe("refreshOprRanks", () => {
     await expect(refreshOprRanks(api, undefined, [2026], [], TODAY)).rejects.toMatchObject({ status: 503 });
   });
 
+  it("with a full budget and many more events due, fetches exactly OPR_EVENTS_PER_RUN, within 2 KV writes", async () => {
+    const many = Array.from({ length: 3 * OPR_EVENTS_PER_RUN }, (_, i) => ev(`M${String(i).padStart(2, "0")}`,
+      new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10))); // one a day from 2026-01-01, in date order
+    const api = fakeApi({ events: many, budget: 50 });
+    const kv = new FakeKV();
+    expect(await refreshOprRanks(api, kv, [2026], [], TODAY)).toMatchObject({ status: "partial",
+      events: OPR_EVENTS_PER_RUN, eventsLeft: 2 * OPR_EVENTS_PER_RUN });
+    expect(paths(api)).toHaveLength(OPR_EVENTS_PER_RUN + 1);
+    expect(paths(api).filter((p) => p.startsWith("2026/matches/"))).toEqual(many.slice(0, OPR_EVENTS_PER_RUN)
+      .map((e) => `2026/matches/${e.code}`));
+    expect(api.remaining()).toBeGreaterThan(0); // the cap stopped it, not the budget
+    expect(kv.writes.length).toBeLessThanOrEqual(2);
+  });
+
   it("stops when api.remaining() runs out", async () => {
     const api = fakeApi({ events: [future, ...past], budget: 4 });
     const kv = new FakeKV();
     expect(await refreshOprRanks(api, kv, [2026], [], TODAY)).toMatchObject({ status: "partial", events: 3,
-      eventsLeft: 9 });
+      eventsLeft: past.length - 3 });
     expect(paths(api)).toEqual(["2026/events", ...byDate.slice(0, 3).map((c) => `2026/matches/${c}`)]);
     expect(kv.writes).toHaveLength(2);
 
@@ -423,7 +440,7 @@ describe("refreshOprRanks after an event ends", () => {
 });
 
 describe("refreshOprRanks repairing a walk state of an older version", () => {
-  const codes = Array.from({ length: 12 }, (_, i) => `R${String(i).padStart(2, "0")}`);
+  const codes = Array.from({ length: OPR_EVENTS_PER_RUN + 2 }, (_, i) => `R${String(i).padStart(2, "0")}`);
   const old = (fetchedAt = 5) => ({ listLoadedAt: NOW, events: Object.fromEntries(codes.map((code, i) => [code, {
     dateStart: `2026-10-${String(i + 1).padStart(2, "0")}`, dateEnd: `2026-10-${String(i + 1).padStart(2, "0")}`,
     fetchedAt, final: true, oprs: [[1, 5]] }])) });
@@ -442,21 +459,21 @@ describe("refreshOprRanks repairing a walk state of an older version", () => {
   it("refetches OPR_EVENTS_PER_RUN events a run, storing the rest not final, until the season goes idle", async () => {
     const kv = oldKv();
     const api = fakeApi({ events: list });
-    expect(await refreshOprRanks(api, kv, [2026], [], TODAY)).toMatchObject({ status: "partial", events: 10,
-      eventsLeft: 2 });
+    expect(await refreshOprRanks(api, kv, [2026], [], TODAY)).toMatchObject({ status: "partial",
+      events: OPR_EVENTS_PER_RUN, eventsLeft: 2 });
     expect(paths(api)).toEqual(codes.slice(0, OPR_EVENTS_PER_RUN).map((c) => `2026/matches/${c}`));
     expect(kv.writes.map(([, key]) => key)).toEqual(["opr:2026:walk", "opr:2026"]);
     const walk = await walkOf(kv);
     expect(walk.version).toBe(OPR_WALK_VERSION);
     expect(walk.events.R00).toMatchObject({ fetchedAt: NOW, final: true, oprs: eventOprs(games(1)) });
-    for (const code of ["R10", "R11"]) {
+    for (const code of codes.slice(OPR_EVENTS_PER_RUN)) {
       expect(walk.events[code]).toEqual({ ...old().events[code], final: false });
     }
 
     api.mockClear();
     clock.mockReturnValue(NOW + 600_000);
     expect(await refreshOprRanks(api, kv, [2026], [], TODAY)).toMatchObject({ status: "done", events: 2 });
-    expect(paths(api)).toEqual(["2026/matches/R10", "2026/matches/R11"]);
+    expect(paths(api)).toEqual(codes.slice(OPR_EVENTS_PER_RUN).map((c) => `2026/matches/${c}`));
 
     api.mockClear();
     const writes = kv.writes.length;
@@ -484,7 +501,7 @@ describe("refreshOprRanks repairing a walk state of an older version", () => {
     const kv = oldKv();
     const api = fakeApi({ events: list, budget: 4 });
     expect(await refreshOprRanks(api, kv, [2026], [], TODAY)).toMatchObject({ status: "partial", events: 4,
-      eventsLeft: 8 });
+      eventsLeft: codes.length - 4 });
     expect(paths(api)).toHaveLength(4);
     expect(kv.writes).toHaveLength(2);
   });

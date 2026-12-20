@@ -84,7 +84,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   (newest first) with work: it loads `{season}/events` when its walk state is
   missing, or older than `OPR_EVENT_LIST_REFRESH` (6 hours) while some event isn't
   final, then fetches `{season}/matches/{code}` (both `cache: false`) for up to
-  `OPR_EVENTS_PER_RUN` (10) due events while `api.remaining() >= 1`. An event is due
+  `OPR_EVENTS_PER_RUN` (20) due events while `api.remaining() >= 1` (about 18 hours of
+  runs to backfill the past seasons after a deploy). An event is due
   when it isn't final or upcoming and was never fetched, or is live and was fetched
   `OPR_LIVE_REFRESH` (1 hour) ago or more, or has ended and either was last fetched on
   or before its end date (UTC), was fetched `OPR_GRACE_REFRESH` (6 hours) ago or more,

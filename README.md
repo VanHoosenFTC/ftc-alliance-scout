@@ -64,19 +64,19 @@ Local dev keeps its KV data in `.wrangler/`.
 The same 10-minute cron runs the OPR walk after the team-list walk, sharing one FTC
 client, so the two together stay within 50 subrequests. Each run works on one season,
 newest first (2026, then 2025 and 2024): it loads the season's event list (reloaded every
-6 hours until every event is final), then fetches the matches of up to 10 events and
+6 hours until every event is final), then fetches the matches of up to 20 events and
 computes every team's npOPR (non-penalty OPR, as FTCScout ranks by) at each. A live event
 is fetched at most once an hour; upcoming events are skipped. An ended event is fetched
 again once it has ended, then every 6 hours for a 3-day grace period after its end date
 (UTC), so late or corrected results still count; the first fetch after the grace period
 makes it final, and it is never fetched again. A one-time repair (a `version` in the walk
 state) treats every event stored by the older walk as not final, so each one is fetched
-once more, 10 a run. Progress is kept in KV under `opr:<season>:walk`, and each team's
+once more, 20 a run. Progress is kept in KV under `opr:<season>:walk`, and each team's
 best npOPR under
 `opr:<season>`. A run makes at most 2 KV writes, a run that hits an FTC error makes 1 (the
 walk key, with its state as it was before the run), and a run with nothing to do makes none,
 so it stays inside the Workers free plan (no paid bindings, well under 1,000 KV writes a
-day). After a deploy, backfilling the past seasons' events takes about a day and a half
+day). After a deploy, backfilling the past seasons' events takes about 18 hours
 of runs. Each run writes one JSON log line with `"task":"opr-rank"`, its `status`,
 `events`, `eventsLeft` and `ms`. Never add `--remote` for local dev: it
 runs against production resources. Without `.dev.vars`, the pages still load but team
@@ -244,19 +244,19 @@ same `/__scheduled` requests: they fill the local KV that `wrangler dev` keeps i
 The same 10-minute cron runs the OPR walk after the team-list walk, sharing one FTC
 client, so the two together stay within 50 subrequests. Each run works on one season,
 newest first (2026, then 2025 and 2024): it loads the season's event list (reloaded every
-6 hours until every event is final), then fetches the matches of up to 10 events and
+6 hours until every event is final), then fetches the matches of up to 20 events and
 computes every team's npOPR (non-penalty OPR, as FTCScout ranks by) at each. A live event
 is fetched at most once an hour; upcoming events are skipped. An ended event is fetched
 again once it has ended, then every 6 hours for a 3-day grace period after its end date
 (UTC), so late or corrected results still count; the first fetch after the grace period
 makes it final, and it is never fetched again. A one-time repair (a `version` in the walk
 state) treats every event stored by the older walk as not final, so each one is fetched
-once more, 10 a run. Progress is kept in KV under `opr:<season>:walk`, and each team's
+once more, 20 a run. Progress is kept in KV under `opr:<season>:walk`, and each team's
 best npOPR under
 `opr:<season>`. A run makes at most 2 KV writes, a run that hits an FTC error makes 1 (the
 walk key, with its state as it was before the run), and a run with nothing to do makes none,
 so it stays inside the Workers free plan (no paid bindings, well under 1,000 KV writes a
-day). After a deploy, backfilling the past seasons' events takes about a day and a half
+day). After a deploy, backfilling the past seasons' events takes about 18 hours
 of runs. Each run writes one JSON log line with `"task":"opr-rank"`, its `status`,
 `events`, `eventsLeft` and `ms`.
 

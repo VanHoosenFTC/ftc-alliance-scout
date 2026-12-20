@@ -5,7 +5,7 @@ import { TEAM_LIST_REFRESH, trimTeam } from "../src/teams.js";
 import {
   EVENT_PAST, FakeKV, MATCHES, fakeApi, pagedTeams, scheduled, serveUpstream, team,
 } from "./fixtures.js";
-import { OPR_WALK_VERSION } from "../src/opr.js";
+import { OPR_EVENTS_PER_RUN, OPR_WALK_VERSION } from "../src/opr.js";
 import { eventSummary } from "../src/summary.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
@@ -770,8 +770,8 @@ describe("season OPR rank", () => {
     }
   });
 
-  it("the two walks together make no more than 50 upstream calls", async () => {
-    const events = Array.from({ length: 20 }, (_, i) => ({ ...EVENT_PAST, code: `EV${i}` }));
+  it("the two walks together make no more than 50 upstream calls; the OPR walk stops at the shared budget", async () => {
+    const events = Array.from({ length: 2 * OPR_EVENTS_PER_RUN }, (_, i) => ({ ...EVENT_PAST, code: `EV${i}` }));
     const teams = pagedTeams(Array.from({ length: 100 }, (_, i) => [team(1000 + i)]), 100);
     const fetch = serveUpstream(async (path, params) => {
       if (path === "2026/events") return { events };
@@ -784,7 +784,9 @@ describe("season OPR rank", () => {
     expect(urls).toHaveLength(50);
     expect(urls.filter((u) => u.includes("/teams?"))).toHaveLength(40);
     expect(urls.filter((u) => u.includes("/matches/"))).toHaveLength(9);
-    expect(logLines()[1]).toMatchObject({ task: "opr-rank", status: "partial", events: 9, eventsLeft: 11 });
+    const opr = logLines()[1];
+    expect(opr).toMatchObject({ task: "opr-rank", status: "partial", events: 9, eventsLeft: events.length - 9 });
+    expect(opr.events).toBeLessThan(OPR_EVENTS_PER_RUN); // the budget stopped it, not the cap
     expect((await kv.get("teams:2026:walk", "json")).lastRun).toMatchObject({ ftcCalls: 40, subrequests: 40 });
     // the OPR walk counts only its own calls, but its subrequests include the team-list walk's
     expect((await kv.get("opr:2026:walk", "json")).lastRun).toMatchObject({ status: "partial", events: 9,
@@ -793,6 +795,27 @@ describe("season OPR rank", () => {
     fetch.mockClear();
     await runScheduled(env({ TEAM_LIST: kv })); // team list: 40 more pages; OPR: 10 events, no list call
     expect(fetch.mock.calls).toHaveLength(50);
+    expect(logLines()[1]).toMatchObject({ task: "opr-rank", events: 10 });
+  });
+
+  it("with a complete, fresh team list, a run fetches the event list and OPR_EVENTS_PER_RUN events", async () => {
+    const events = Array.from({ length: 2 * OPR_EVENTS_PER_RUN }, (_, i) => ({ ...EVENT_PAST, code: `EV${i}` }));
+    const fetch = serveUpstream(async (path) => {
+      if (path === "2026/events") return { events };
+      if (path.startsWith("2026/matches/")) return { matches: MATCHES };
+      throw new Error(`unexpected ${path}`);
+    });
+    const kv = teamListKv([team(1)], Date.now());
+    await runScheduled(env({ TEAM_LIST: kv }));
+    const urls = fetch.mock.calls.map(([url]) => url);
+    expect(urls.length).toBeLessThanOrEqual(50);
+    expect(urls.filter((u) => u.includes("/teams"))).toEqual([]);
+    expect(urls.filter((u) => u.endsWith("/2026/events"))).toHaveLength(1);
+    expect(urls.filter((u) => u.includes("/matches/"))).toHaveLength(OPR_EVENTS_PER_RUN);
+    expect(logLines().map((l) => [l.task, l.status, l.events])).toEqual([["team-list", "fresh", undefined],
+      ["opr-rank", "partial", OPR_EVENTS_PER_RUN]]);
+    expect((await kv.get("opr:2026:walk", "json")).lastRun).toMatchObject({ events: OPR_EVENTS_PER_RUN,
+      ftcCalls: OPR_EVENTS_PER_RUN + 1, kvWrites: 2 });
   });
 
   it("an OPR walk error or a missing binding is logged and never thrown, after the team-list line", async () => {
