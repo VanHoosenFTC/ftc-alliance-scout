@@ -104,6 +104,7 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .stat .label { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
 .stat .value { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .stat .sub { font-size: 13px; color: var(--muted); }
+.opr-rank { margin: -16px 0 28px; font-size: 13px; color: var(--muted); }
 
 .section-title { display: flex; align-items: center; gap: 8px; margin: 24px 0 10px; font-size: 18px; }
 .count { font-size: 13px; color: var(--muted); font-weight: 400; }
