@@ -185,7 +185,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   sums, and rule-based strategy notes grouped as Game plan, Autonomous, Teleop
   and Defense, with the thresholds as named constants in `app.js`
   (`WEAK_AUTO_RATIO`, `DEFENSE_RATIO`).
-  `styles.css` holds the design tokens in `:root`.
+  `styles.css` holds the design tokens in `:root`. `favicon.svg` is the site icon,
+  linked from `index.html`'s `<head>`: hand-written SVG in the alliance red and blue.
   `index.html` has a static footer that credits the FTC Events API; it must stay
   outside `<main id="app">` so it shows on every view.
 - `tests/*.test.js`: Vitest tests for `src/`, with the FTC API mocked; `tests/setup.js`
