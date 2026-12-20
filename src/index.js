@@ -3,7 +3,7 @@
 
 import { adminPage, safeEqual } from "./admin.js";
 import { ApiError, config, createClient } from "./ftc.js";
-import { refreshOprRanks, seasonOprRank } from "./opr.js";
+import { oprHistory, refreshOprRanks, seasonOprRank } from "./opr.js";
 import { teamEvent, teamInfo, teamSummary } from "./summary.js";
 import { refreshTeamList, searchTeams } from "./teams.js";
 
@@ -19,6 +19,7 @@ const ROUTES = [
   ["/api/teams/search", /^\/api\/teams\/search$/],
   ["/api/team/:n", /^\/api\/team\/(\d+)$/],
   ["/api/team/:n/summary", /^\/api\/team\/(\d+)\/summary$/],
+  ["/api/team/:n/history", /^\/api\/team\/(\d+)\/history$/],
   // Any non-empty segment, so that a bad event code reaches validation in handle()
   ["/api/team/:n/event/:code", /^\/api\/team\/(\d+)\/event\/([^/]+)$/],
 ];
@@ -52,6 +53,10 @@ async function handle(url, env, ctx, calls, route, team, code) {
   }
   if (route === "/api/teams/search") {
     return json(200, { teams: await searchTeams(env.TEAM_LIST, cfg.season, url.searchParams.get("q") ?? "") });
+  }
+  // every supported season's rank from KV alone, so it needs no FTC client or credentials
+  if (route === "/api/team/:n/history") {
+    return json(200, { team, seasons: await oprHistory(env.TEAM_LIST, cfg.seasons, team) });
   }
   const api = createClient(env, ctx, calls);
   if (route === "/api/team/:n") return json(200, await teamInfo(api, season, team));
