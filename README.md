@@ -64,7 +64,8 @@ newest first (2026, then 2025 and 2024): it loads the season's event list (reloa
 computes every team's OPR at each. An event is fetched once after it has ended and then
 never again; a live event is fetched at most once an hour; upcoming events are skipped.
 Progress is kept in KV under `opr:<season>:walk`, and each team's best OPR under
-`opr:<season>`. A run makes at most 2 KV writes and a run with nothing to do makes none,
+`opr:<season>`. A run makes at most 2 KV writes, a run that hits an FTC error makes 1 (the
+walk key, with its state as it was before the run), and a run with nothing to do makes none,
 so it stays inside the Workers free plan (no paid bindings, well under 1,000 KV writes a
 day). After a deploy, backfilling the past seasons' events takes about a day and a half
 of runs. Each run writes one JSON log line with `"task":"opr-rank"`, its `status`,
@@ -174,7 +175,10 @@ The app deploys as one Cloudflare Worker; `wrangler.toml` holds its config.
 3. Set the FTC API credentials as Worker secrets:
    `npx wrangler secret put FTC_API_USERNAME` and `npx wrangler secret put FTC_API_TOKEN`.
    The first deploy or secret put creates the Worker named in `wrangler.toml`.
-4. Deploy with `npx wrangler deploy`. Or connect the GitHub repo in the Cloudflare
+4. Optionally, turn on the hidden admin view (see [Admin view](#admin-view)):
+   `npx wrangler secret put ADMIN_PATH`, with a long, URL-safe random string. For local
+   dev, set `ADMIN_PATH` in `.dev.vars` instead. Leave it unset or empty to keep the view off.
+5. Deploy with `npx wrangler deploy`. Or connect the GitHub repo in the Cloudflare
    dashboard with Workers Builds, so every push to `main` deploys.
 
 Custom domains are the `routes` entries with `custom_domain = true` in
@@ -205,7 +209,9 @@ run fetches up to 40 pages of the season's team list, which keeps it under the f
 plan's 50 subrequests, and saves its progress in KV. The complete list in KV is replaced
 only when a walk has fetched the last page, so search never sees a partial list. A
 complete list is reloaded every 6 hours, and runs in between make no FTC calls and no KV
-writes. A fresh deploy fills the list within a few runs (about 125 pages, so 4 runs).
+writes. A run that hits an FTC error writes the walk key once, with its cursor and teams
+as they were before the run, so the next run resumes from the same page. A fresh deploy
+fills the list within a few runs (about 125 pages, so 4 runs).
 Each run writes one JSON log line with `"task":"team-list"` and its `status`.
 
 Until the first walk finishes, team search returns 503. To run the first load by hand
@@ -229,8 +235,24 @@ newest first (2026, then 2025 and 2024): it loads the season's event list (reloa
 computes every team's OPR at each. An event is fetched once after it has ended and then
 never again; a live event is fetched at most once an hour; upcoming events are skipped.
 Progress is kept in KV under `opr:<season>:walk`, and each team's best OPR under
-`opr:<season>`. A run makes at most 2 KV writes and a run with nothing to do makes none,
+`opr:<season>`. A run makes at most 2 KV writes, a run that hits an FTC error makes 1 (the
+walk key, with its state as it was before the run), and a run with nothing to do makes none,
 so it stays inside the Workers free plan (no paid bindings, well under 1,000 KV writes a
 day). After a deploy, backfilling the past seasons' events takes about a day and a half
 of runs. Each run writes one JSON log line with `"task":"opr-rank"`, its `status`,
 `events`, `eventsLeft` and `ms`.
+
+### Admin view
+
+A hidden, read-only page shows how far both walks have got: each walk's status,
+progress, next refresh, an estimate of the runs left, the last error and the last run's
+numbers. It lives at `/api/<ADMIN_PATH>`, where `ADMIN_PATH` is a Worker secret, and is
+off when the secret is unset or empty; any other path is an ordinary 404. The page reads
+at most 8 KV keys (the team-list walk and list, and each season's OPR walk and ranks),
+makes no FTC calls and writes nothing.
+
+To feed it, each walk run that writes KV also stores a small `lastRun` record in its walk
+key (the complete list, for the team list's last run): start and finish
+time, run time, result status, pages or events fetched, FTC calls, 429s, other FTC
+errors, subrequests used and KV writes. Beside it goes `lastError` (time and HTTP status,
+or `null`). `lastError` stays until a newer error replaces it.
