@@ -807,6 +807,68 @@ describe("season OPR rank", () => {
   });
 });
 
+describe("OPR history", () => {
+  const NONE = { rank: null, of: null, topPercent: null, bestOpr: null, event: null };
+  const unranked = [2026, 2025, 2024].map((season) => ({ season, ...NONE }));
+  const list = (season, teams) => [`opr:${season}`, JSON.stringify({ season, updatedAt: 0, teams })];
+  const ranked = () => new FakeKV(Object.fromEntries([
+    list(2026, [[25819, 150, "X"], [1, 200, "Y"], [2, 200, "Z"], [3, 100, "W"]]),
+    list(2024, [[7, 90, "P"], [1, 60, "Q"], [8, 30, "R"]]),
+  ]));
+
+  it("returns every supported season newest first, from one read each and no FTC call", async () => {
+    const fetch = noUpstream();
+    const kv = ranked();
+    const { status, ctype, body } = await get("/api/team/1/history", env({ TEAM_LIST: kv }));
+    expect(status).toBe(200);
+    expect(ctype).toBe("application/json");
+    expect(JSON.parse(body)).toEqual({ team: 1, seasons: [
+      { season: 2026, rank: 1, of: 4, topPercent: 25, bestOpr: 200, event: "Y" },
+      { season: 2025, ...NONE },
+      { season: 2024, rank: 2, of: 3, topPercent: 67, bestOpr: 60, event: "Q" },
+    ] });
+    expect(kv.reads).toEqual(["opr:2026", "opr:2025", "opr:2024"]);
+    expect(kv.writes).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(logLines()).toEqual([{ route: "/api/team/:n/history", team: 1, event: null, status: 200,
+      totalMs: expect.any(Number), ftc: [], rateLimited: false }]);
+  });
+
+  it("tied best OPRs share a rank", async () => {
+    noUpstream();
+    const { body } = await get("/api/team/2/history", env({ TEAM_LIST: ranked() }));
+    expect(JSON.parse(body).seasons[0]).toEqual({ season: 2026, rank: 1, of: 4, topPercent: 25, bestOpr: 200,
+      event: "Z" });
+  });
+
+  it("is 200 with every season null when unbound, when get throws or when the team is in no list", async () => {
+    const fetch = noUpstream();
+    const broken = { get: vi.fn(async () => { throw new Error("kv down"); }) };
+    for (const [e, team] of [[env(), 1], [env({ TEAM_LIST: broken }), 1], [env({ TEAM_LIST: ranked() }), 99]]) {
+      const { status, body } = await get(`/api/team/${team}/history`, e);
+      expect(status).toBe(200);
+      expect(JSON.parse(body)).toEqual({ team, seasons: unranked });
+    }
+    expect(broken.get).toHaveBeenCalledTimes(3);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("is 200 without FTC credentials", async () => {
+    noUpstream();
+    const { status, body } = await get("/api/team/1/history",
+      env({ FTC_API_USERNAME: "", FTC_API_TOKEN: "", TEAM_LIST: ranked() }));
+    expect(status).toBe(200);
+    expect(JSON.parse(body).seasons[0].rank).toBe(1);
+  });
+
+  it("is 400 for an unsupported season and 404 for a non-numeric team", async () => {
+    noUpstream();
+    expect((await get("/api/team/1/history?season=2019", env({ TEAM_LIST: ranked() }))).status).toBe(400);
+    expect((await get("/api/team/1/history?season=abc", env({ TEAM_LIST: ranked() }))).status).toBe(400);
+    expect((await get("/api/team/abc/history", env({ TEAM_LIST: ranked() }))).status).toBe(404);
+  });
+});
+
 describe("admin view", () => {
   const ADMIN = "test-admin-xyz";
   const NOW = Date.UTC(2026, 11, 19, 10, 15, 0); // 2026-12-19T10:15:00Z

@@ -119,7 +119,9 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .stat .label { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
 .stat .value { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .stat .sub { font-size: 13px; color: var(--muted); }
-.opr-rank { margin: -16px 0 28px; font-size: 13px; color: var(--muted); }
+.opr-rank-row { margin: -16px 0 28px; font-size: 13px; }
+.opr-rank { color: var(--muted); }
+.opr-history-btn { padding: 0; font-size: 13px; }
 .stats-note { margin-bottom: 8px; font-size: 13px; }
 
 .section-title { display: flex; align-items: center; gap: 8px; margin: 24px 0 10px; font-size: 18px; }
@@ -188,6 +190,16 @@ button.primary:disabled { opacity: .6; cursor: default; }
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
 .back-btn { padding: 0; margin-bottom: 12px; }
+.history-best { font-weight: 600; margin: 12px 0; }
+.history-table-wrap {
+  margin-top: 16px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 4px 8px; overflow-x: auto; /* only an unusually long event code would need it */
+}
+.history-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.history-table th, .history-table td { padding: 8px 6px; text-align: left; vertical-align: top; }
+.history-table thead th { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+.history-table tbody tr + tr > * { border-top: 1px solid var(--border); }
+.history-table tbody th { font-weight: 600; white-space: nowrap; }
 .alliances { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0; }
 .alliance {
   background: var(--card); border: 1px solid var(--border); border-top: 4px solid var(--red);
@@ -242,6 +254,9 @@ button.primary:disabled { opacity: .6; cursor: default; }
   #team-form { flex-wrap: wrap; }
   #team-form .team-picker, #team-form button { flex: 1 1 100%; }
   .match-open-label { display: none; }
+  .history-table { font-size: 13px; }
+  .history-table th, .history-table td { padding: 6px 4px; }
+  .history-table thead th { font-size: 11px; letter-spacing: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .match-chevron { transition: none; }

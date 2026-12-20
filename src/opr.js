@@ -140,3 +140,14 @@ export async function seasonOprRank(kv, season, team) {
   const of = list.teams.length;
   return { rank, of, topPercent: Math.max(1, Math.ceil(rank / of * 100)), bestOpr: entry[1], event: entry[2] };
 }
+
+const NO_RANK = { rank: null, of: null, topPercent: null, bestOpr: null, event: null };
+
+/**
+ * A team's seasonOprRank for each season, in the given order, from one KV read per season (in parallel):
+ * [{ season, rank, of, topPercent, bestOpr, event }, ...], with every field but season null when unranked.
+ */
+export async function oprHistory(kv, seasons, team) {
+  const ranks = await Promise.all(seasons.map((season) => seasonOprRank(kv, season, team)));
+  return seasons.map((season, i) => ({ season, ...(ranks[i] ?? NO_RANK) }));
+}

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../src/ftc.js";
 import {
   OPR_EVENTS_PER_RUN, OPR_EVENT_LIST_REFRESH, OPR_LIVE_REFRESH, eventOprs, oprKey, oprWalkKey,
-  refreshOprRanks, seasonOprRank,
+  oprHistory, refreshOprRanks, seasonOprRank,
 } from "../src/opr.js";
 import { FakeKV, TODAY, match } from "./fixtures.js";
 
@@ -354,5 +354,22 @@ describe("seasonOprRank", () => {
     expect(await seasonOprRank({ get: async () => { throw new Error("kv down"); } }, 2026, 1)).toBeNull();
     expect(await seasonOprRank(stored([[2, 5, "A"]]), 2026, 1)).toBeNull();
     expect(await seasonOprRank(stored([[2, 5, "A"]]), 2025, 2)).toBeNull(); // another season's key
+  });
+});
+
+describe("oprHistory", () => {
+  const list = (season, teams) => [oprKey(season), JSON.stringify({ season, updatedAt: 0, teams })];
+
+  it("gives seasonOprRank's result per season in order, with nulls where unranked, from one read each", async () => {
+    const kv = new FakeKV(Object.fromEntries([list(2026, [[1, 90, "A"], [2, 80, "B"]]),
+      list(2024, [[3, 70, "C"], [1, 50, "D"]])]));
+    const seasons = await oprHistory(kv, [2026, 2025, 2024], 1);
+    expect(seasons).toEqual([
+      { season: 2026, ...(await seasonOprRank(kv, 2026, 1)) },
+      { season: 2025, rank: null, of: null, topPercent: null, bestOpr: null, event: null },
+      { season: 2024, rank: 2, of: 2, topPercent: 100, bestOpr: 50, event: "D" },
+    ]);
+    expect(seasons[0]).toMatchObject({ rank: 1, of: 2, topPercent: 50, bestOpr: 90, event: "A" });
+    expect(kv.reads.slice(0, 3)).toEqual(["opr:2026", "opr:2025", "opr:2024"]);
   });
 });
