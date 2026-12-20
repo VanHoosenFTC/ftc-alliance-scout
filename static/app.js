@@ -288,7 +288,7 @@ function eventCard(ev) {
       <div class="event-stats">
         <div><div class="k">Rank</div><div class="v">${ev.rank ? `${ev.rank}<span class="muted" style="font-weight:400;font-size:13px">/${ev.teamCount ?? "?"}</span>` : "—"}</div></div>
         <div><div class="k">Record</div><div class="v">${fmtRecord(ev.record)}</div></div>
-        <div><div class="k">OPR</div><div class="v">${fmtNum(ev.opr)}${ev.oprRank ? `<div class="muted" style="font-weight:400;font-size:12px">${ordinal(ev.oprRank)} at event</div>` : ""}</div></div>
+        <div><div class="k">npOPR</div><div class="v">${fmtNum(ev.opr)}${ev.oprRank ? `<div class="muted" style="font-weight:400;font-size:12px">${ordinal(ev.oprRank)} at event</div>` : ""}</div></div>
       </div>`;
   }
   const loaded = ev.load !== "loading" && ev.load !== "error"; // stats and matches only once loaded
@@ -349,7 +349,7 @@ function matchRow(m, code, index) {
     </button>`;
 }
 
-// An unplayed match: the predicted score (alliance OPR sums) in place of the score, and no result.
+// An unplayed match: the predicted score (alliance npOPR sums) in place of the score, and no result.
 function upcomingRow(m, code, index) {
   const teams = (list) => (list && list.length ? list.map(esc).join(", ") : "—");
   let score = "—";
@@ -358,7 +358,7 @@ function upcomingRow(m, code, index) {
     score = `<span class="muted">pred.</span> ${m.alliance === "red" ? `<b>${red}</b>` : red}-${m.alliance === "blue" ? `<b>${blue}</b>` : blue}`;
   }
   return `
-    <button type="button" class="match ${m.alliance === "blue" ? "blue" : "red"}" data-code="${esc(code)}" data-list="upcoming" data-match="${index}" title="Predicted score from OPRs at this event. Open in alliance builder">
+    <button type="button" class="match ${m.alliance === "blue" ? "blue" : "red"}" data-code="${esc(code)}" data-list="upcoming" data-match="${index}" title="Predicted score from npOPRs at this event. Open in alliance builder">
       <span class="match-name">${esc(m.name)} <span class="muted">${esc(m.level)}</span></span>
       <span class="match-teams">
         <span class="alliance-label">${m.alliance === "blue" ? "Blue" : "Red"}</span>
@@ -392,12 +392,12 @@ function niceStep(raw) {
   return (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
 }
 
-// Inline-SVG line chart of OPR at each past or live event, oldest first.
+// Inline-SVG line chart of npOPR at each past or live event, oldest first.
 function oprChart(events, teamNumber) {
   const pts = events.filter((e) => e.status !== "upcoming" && typeof e.opr === "number");
   if (!pts.length) {
     const loading = events.some((e) => e.load === "loading");
-    return `<div class="empty">${loading ? "Loading OPR data…" : "No OPR data yet this season."}</div>`;
+    return `<div class="empty">${loading ? "Loading npOPR data…" : "No npOPR data yet this season."}</div>`;
   }
 
   let lo = Math.min(0, ...pts.map((e) => e.opr));
@@ -432,7 +432,7 @@ function oprChart(events, teamNumber) {
     ? `<polyline class="opr-line" points="${pts.map((e, i) => `${r(x(i))},${r(y(e.opr))}`).join(" ")}"></polyline>`
     : "";
   const marks = pts.map((e, i) => `
-      <circle class="opr-point" cx="${r(x(i))}" cy="${r(y(e.opr))}" r="5"><title>${esc(e.name)} · ${esc(fmtDates(e.dateStart, e.dateEnd))} · OPR ${fmtNum(e.opr)}</title></circle>
+      <circle class="opr-point" cx="${r(x(i))}" cy="${r(y(e.opr))}" r="5"><title>${esc(e.name)} · ${esc(fmtDates(e.dateStart, e.dateEnd))} · npOPR ${fmtNum(e.opr)}</title></circle>
       ${tilt
         ? `<text class="opr-label" x="${r(x(i))}" y="${H - bottom + 18}" text-anchor="end" transform="rotate(-${tilt} ${r(x(i))} ${H - bottom + 18})">${esc(e.code)}</text>`
         : `<text class="opr-label" x="${r(x(i))}" y="${H - 8}" text-anchor="middle">${esc(e.code)}</text>`}`).join("");
@@ -464,7 +464,7 @@ function oprChart(events, teamNumber) {
 
   return `
     <div class="opr-chart">
-      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="OPR by event for team ${esc(teamNumber)}">
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="npOPR by event for team ${esc(teamNumber)}">
         ${grid}${line}${marks}${values}
       </svg>
     </div>`;
@@ -518,8 +518,8 @@ function statsHtml(events) {
     ${leftOut ? `<div class="stats-note muted">${leftOut}</div>` : ""}
     <div class="stats">
       <div class="stat"><div class="label">Season record</div><div class="value">${fmtRecord(s.record)}</div><div class="sub">W-L-T, all matches</div></div>
-      <div class="stat"><div class="label">Best OPR</div><div class="value">${fmtNum(s.bestOpr)}</div><div class="sub">Qualification matches</div></div>
-      <div class="stat"><div class="label">Latest OPR</div><div class="value">${fmtNum(s.latestOpr)}</div><div class="sub">Avg ${fmtNum(s.avgOpr)}</div></div>
+      <div class="stat"><div class="label">Best npOPR</div><div class="value">${fmtNum(s.bestOpr)}</div><div class="sub">Non-penalty OPR, quals</div></div>
+      <div class="stat"><div class="label">Latest npOPR</div><div class="value">${fmtNum(s.latestOpr)}</div><div class="sub">Avg ${fmtNum(s.avgOpr)}</div></div>
       <div class="stat"><div class="label">Events</div><div class="value">${s.eventsPlayed}</div><div class="sub">${s.eventsUpcoming} upcoming</div></div>
     </div>`;
 }
@@ -550,10 +550,10 @@ function renderHome(d) {
 
     <div id="home-stats">${statsHtml(d.events)}</div>
     <div class="opr-rank-row">
-${r ? `      <div class="opr-rank">OPR rank #${esc(fmtInt(r.rank))} of ${esc(fmtInt(r.of))} teams · top ${esc(fmtInt(r.topPercent))}% · best npOPR ${esc(fmtNum(r.bestOpr))}</div>
+${r ? `      <div class="opr-rank">npOPR rank #${esc(fmtInt(r.rank))} of ${esc(fmtInt(r.of))} teams · top ${esc(fmtInt(r.topPercent))}% · best npOPR ${esc(fmtNum(r.bestOpr))}</div>
 ` : ""}      <button type="button" id="opr-history-btn" class="link-btn opr-history-btn">OPR history ›</button>
     </div>
-    <h2 class="section-title">OPR by event</h2>
+    <h2 class="section-title">npOPR by event</h2>
     <div id="opr-chart-slot">${oprChart(d.events, t.number)}</div>
 ${live.length ? `
     <h2 class="section-title">Live events <span class="count">${live.length}</span></h2>
@@ -630,7 +630,7 @@ function renderHistory(d) {
     <div id="history-chart-slot">${historyChart(d)}</div>
     <div class="history-table-wrap">
       <table class="history-table">
-        <thead><tr><th scope="col">Season</th><th scope="col">World rank</th><th scope="col">Top %</th><th scope="col">Best OPR</th><th scope="col">Event</th></tr></thead>
+        <thead><tr><th scope="col">Season</th><th scope="col">World rank</th><th scope="col">Top %</th><th scope="col">Best npOPR</th><th scope="col">Event</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>`;
@@ -639,7 +639,7 @@ function renderHistory(d) {
 // One season's point label, as the fewest lines that fit `width` (about 7.5 units per character).
 function historyLabel(s, width) {
   const rank = `#${fmtInt(s.rank)}`, of = `of ${fmtInt(s.of)}`;
-  const pct = `top ${fmtInt(s.topPercent)}%`, opr = `OPR ${fmtNum(s.bestOpr)}`;
+  const pct = `top ${fmtInt(s.topPercent)}%`, opr = `npOPR ${fmtNum(s.bestOpr)}`;
   const layouts = [
     [`${rank} ${of} · ${pct} · ${opr}`],
     [`${rank} ${of}`, `${pct} · ${opr}`],
@@ -700,7 +700,7 @@ function historyChart(d) {
 
   return `
     <div class="opr-chart">
-      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="World OPR percentile by season for team ${esc(d.team)}">
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="World npOPR percentile by season for team ${esc(d.team)}">
         ${grid}${lines}${marks}
       </svg>
     </div>`;
@@ -825,7 +825,7 @@ function renderSlot(i) {
   } else if (s.status === "ready") {
     info.innerHTML = `
       <div><b>${esc(s.team.number)}</b> ${esc(s.team.name || "")}</div>
-      <div>${s.opr != null ? `OPR <b>${fmtNum(s.opr)}</b>` : '<span class="muted">no OPR yet</span>'}
+      <div>${s.opr != null ? `npOPR <b>${fmtNum(s.opr)}</b>` : '<span class="muted">no npOPR yet</span>'}
         · Auto <b>${fmtNum(s.autoOpr)}</b> · Teleop <b>${fmtNum(s.teleopOpr)}</b>
         ${s.source ? `<span class="muted">${s.source}</span>` : ""}</div>
       ${s.leftOut ? `<div class="muted">${s.leftOut}</div>` : ""}`;
@@ -845,7 +845,7 @@ function predictedScores() {
 function renderPrediction() {
   const missing = slots.map((s, i) => {
     if (s.status === "loading") return `${SLOT_NAMES[i]} is loading`;
-    if (s.status === "ready" && s.opr == null) return `team ${esc(s.num)} (${SLOT_NAMES[i]}) has no OPR yet`;
+    if (s.status === "ready" && s.opr == null) return `team ${esc(s.num)} (${SLOT_NAMES[i]}) has no npOPR yet`;
     if (s.status !== "ready") return `${SLOT_NAMES[i]} is empty`;
     return null;
   }).filter(Boolean);
@@ -872,13 +872,13 @@ function renderPrediction() {
       <div class="seg red" style="width: ${redPct}%"></div><div class="seg blue" style="width: ${bluePct}%"></div>
     </div>
     <div class="prediction-verdict">${verdict}</div>
-    ${slots.some((s) => shown(s.opr) < 0) ? '<div class="muted">Negative OPRs count as 0 in the prediction.</div>' : ""}`;
+    ${slots.some((s) => shown(s.opr) < 0) ? '<div class="muted">Negative npOPRs count as 0 in the prediction.</div>' : ""}`;
 }
 
 // Alliance panels: sums and strategy notes, from the OPRs as shown (one decimal).
 const ALLIANCES = [{ color: "red", name: "Red", slots: [0, 1] }, { color: "blue", name: "Blue", slots: [2, 3] }];
 const PHASES = [
-  { key: "opr", label: "OPR", missing: "no OPR" },
+  { key: "opr", label: "npOPR", missing: "no npOPR" },
   { key: "autoOpr", label: "Auto", missing: "no auto OPR" },
   { key: "teleopOpr", label: "Teleop", missing: "no teleop OPR" },
 ];
@@ -998,9 +998,9 @@ function strategyNotes(a, other) {
     const [top, low] = contribution(A.opr) >= contribution(B.opr) ? [A, B] : [B, A];
     const topShare = pct(contribution(top.opr), total);
     if (topShare >= 65) {
-      teleopNotes.push(`${Team(top)} carries most of the alliance: ${topShare}% of its OPR (${fmtNum(top.opr)} of ${fmtNum(total)})`);
+      teleopNotes.push(`${Team(top)} carries most of the alliance: ${topShare}% of its npOPR (${fmtNum(top.opr)} of ${fmtNum(total)})`);
     } else {
-      teleopNotes.push(`${Team(A)} and ${team(B)} share the load: ${pct(contribution(A.opr), total)}% (${fmtNum(A.opr)}) and ${pct(contribution(B.opr), total)}% (${fmtNum(B.opr)}) of the alliance's OPR`);
+      teleopNotes.push(`${Team(A)} and ${team(B)} share the load: ${pct(contribution(A.opr), total)}% (${fmtNum(A.opr)}) and ${pct(contribution(B.opr), total)}% (${fmtNum(B.opr)}) of the alliance's npOPR`);
     }
   }
   const autoShare = (s) => {
