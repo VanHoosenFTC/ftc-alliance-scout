@@ -497,13 +497,21 @@ function seasonNumbers(events) {
   };
 }
 
-// The stats grid, with a note while event requests are pending.
+// "1 event failed to load and is left out of these numbers.", or null when none failed.
+function leftOutNote(failed) {
+  if (!failed) return null;
+  return `${failed} ${failed === 1 ? "event" : "events"} failed to load and ${failed === 1 ? "is" : "are"} left out of these numbers.`;
+}
+
+// The stats grid, with a note while event requests are pending and one for each event that failed.
 function statsHtml(events) {
   const s = seasonNumbers(events);
   const asked = events.filter((e) => e.load).length;
   const pending = events.filter((e) => e.load === "loading").length;
+  const leftOut = leftOutNote(events.filter((e) => e.load === "error").length);
   return `
     ${pending ? `<div class="stats-note muted">Loading ${pending} of ${asked} events…</div>` : ""}
+    ${leftOut ? `<div class="stats-note muted">${leftOut}</div>` : ""}
     <div class="stats">
       <div class="stat"><div class="label">Season record</div><div class="value">${fmtRecord(s.record)}</div><div class="sub">W-L-T, all matches</div></div>
       <div class="stat"><div class="label">Best OPR</div><div class="value">${fmtNum(s.bestOpr)}</div><div class="sub">Qualification matches</div></div>
@@ -558,7 +566,7 @@ ${live.length ? `
 const SLOT_NAMES = ["Red team 1", "Red team 2", "Blue team 1", "Blue team 2"];
 let allianceEvent = null;
 // One state per slot: { status: "empty" | "loading" | "ready" | "error", num, team, opr, autoOpr, teleopOpr,
-// source, message }.
+// source, leftOut, message }.
 // token changes on every slot change, so a late summary response is ignored.
 const slots = SLOT_NAMES.map(() => ({ status: "empty", token: 0 }));
 
@@ -649,12 +657,15 @@ async function loadSlot(i, num, tried) {
   const here = allianceEvent && events.find((x) => x.code === allianceEvent.code && typeof x.opr === "number");
   const s = seasonNumbers(events);
   const numOrNull = (x) => (typeof x === "number" ? x : null);
+  const failed = results.filter((r) => r.status === "rejected").length;
   setSlot(i, {
     status: "ready", num, team: d.team,
     opr: here ? here.opr : s.latestOpr,
     autoOpr: numOrNull(here ? here.autoOpr : s.latestAutoOpr),
     teleopOpr: numOrNull(here ? here.teleopOpr : s.latestTeleopOpr),
     source: here ? "at this event" : s.latestOpr != null ? "season latest" : null,
+    // The event's own OPR doesn't depend on the other events, so the note goes with season numbers only
+    leftOut: here ? null : leftOutNote(failed),
   });
 }
 
@@ -671,7 +682,8 @@ function renderSlot(i) {
       <div><b>${esc(s.team.number)}</b> ${esc(s.team.name || "")}</div>
       <div>${s.opr != null ? `OPR <b>${fmtNum(s.opr)}</b>` : '<span class="muted">no OPR yet</span>'}
         · Auto <b>${fmtNum(s.autoOpr)}</b> · Teleop <b>${fmtNum(s.teleopOpr)}</b>
-        ${s.source ? `<span class="muted">${s.source}</span>` : ""}</div>`;
+        ${s.source ? `<span class="muted">${s.source}</span>` : ""}</div>
+      ${s.leftOut ? `<div class="muted">${s.leftOut}</div>` : ""}`;
   } else {
     info.innerHTML = "";
   }

@@ -107,7 +107,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   the season record, best, latest (with auto/teleop) and average OPR and the event
   counts in the browser from the events loaded so far; the stats grid and the
   chart are redrawn as each event arrives, with a "Loading N of M events…" note
-  while any is pending. The team view shows an inline-SVG
+  while any is pending, and a note saying how many events failed to load and are
+  left out of these numbers when any did. The team view shows an inline-SVG
   OPR-by-event chart with each point's OPR labelled, then "Live events" (only
   when an event is live), "Upcoming events" and "Past events" (completed only,
   newest first). A live event card's matches are open, in two groups:
@@ -133,7 +134,9 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   else its season latest. It has two Red and two Blue team slots, each loading
   the team's `/api/team/:n/summary` and then its live and completed events in
   parallel (`Promise.allSettled`; a failed event is left out, and the slot is ready
-  once all have settled), with the season latest from `seasonNumbers`, and a
+  once all have settled), with the season latest from `seasonNumbers` (and the
+  same left-out note when any event failed and the slot isn't using an OPR
+  "at this event"), and a
   prediction from the OPR sums. Each
   alliance panel shows each team's total, auto and teleop OPR, the alliance
   sums, and rule-based strategy notes grouped as Game plan, Autonomous, Teleop
