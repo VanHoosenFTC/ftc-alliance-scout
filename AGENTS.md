@@ -108,6 +108,13 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   rounded up and at least 1) from one KV read in `seasonOprRank`, or `null` when the
   key, the team or the binding is missing or the read fails; it never changes the
   summary's status. It is separate from each event's in-event `oprRank`.
+  `/api/team/:n/history` returns `{ team, seasons: [{ season, rank, of, topPercent,
+  bestOpr, event }, ...] }`, one entry per season of `config(env).seasons`, newest
+  first, from `oprHistory` in `opr.js`: `seasonOprRank` for each season in parallel,
+  so one `opr:<season>` read per season (3 by default), no KV writes and no FTC calls
+  or client. A season with no rank (missing key, team or binding, or a failed read)
+  has every field but `season` `null`, and the route is still 200, including without
+  FTC credentials. `?season=` is validated like every route but otherwise ignored.
 - `wrangler.toml`: the Worker config. Workers static assets serve `static/` with a
   single-page-app fallback; only `/api/*` (and `/__scheduled`, so
   `--test-scheduled` can reach the cron handler) runs the Worker first. `[vars]` holds
@@ -151,7 +158,17 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   view's stats cards, `oprRank` shows as "OPR rank #167 of 6,236 teams · top 3%"
   (numbers formatted with `toLocaleString("en-US")`), and nothing when it is `null`;
   `show(view)` hides it on the loading and error views and marks the active item
-  with `aria-current="page"`. The alliance builder view (`view-alliance`) opens
+  with `aria-current="page"`. Below the rank line (or in its place when there is no
+  rank) an "OPR history ›" link opens the History view (`view-history`) for
+  `lastSummary.team`, with "← Back to team page". It fetches `/api/team/:n/history`
+  only when opened (a loading line, then an inline error on failure; `historyToken`
+  drops a response from an older open) and shows the best season (lowest
+  `topPercent`, the newer on a tie), an inline-SVG chart of the world percentile per
+  season (oldest on the left, best at the top, one column per season so labels never
+  overlap, and an unranked season as "no rank" with no point and a break in the line,
+  redrawn on resize), and a table newest first; with no ranked season it shows "No
+  world rank yet". The season picker leaves the History view alone, and its Back
+  reloads the team page when the picked season changed meanwhile. The alliance builder view (`view-alliance`) opens
   empty from the nav's "Alliance builder" item, with no event, so every team uses
   its season-latest OPR; or from any match row in an event's "Matches" list
   (completed or upcoming), which prefills the match's red and blue teams with

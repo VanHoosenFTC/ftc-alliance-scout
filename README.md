@@ -17,6 +17,10 @@ Self-scouting:
 - **Team page** with the season record and OPR, the team's **season OPR rank** against
   all teams (for example "OPR rank #167 of 6,236 teams · top 3%"), and an
   **OPR-by-event chart** with labelled points.
+- **OPR history view**, opened from the "OPR history" link under the rank line: the
+  team's world OPR rank in every supported season, as a percentile chart (best at the
+  top, a gap for a season without a rank), a table of rank, best OPR and event per
+  season, and the team's best season.
 - **Past events**, newest first, each with the team's rank, record, OPR and match
   results. **Upcoming events** are listed too.
 - **Live events**, shown only while one is live, with the event's completed matches.
@@ -146,7 +150,9 @@ For maintainers: run `/factory run` in Claude Code to build the labeled issues;
   team's. A scheduled job computes every team's OPR at every event of the season into
   Workers KV (`opr:<season>`), and the summary reads the team's rank from there in one KV
   read. Teams tie when their best OPRs are equal, `top N%` rounds up, and only teams with
-  an OPR at some event are counted.
+  an OPR at some event are counted. The OPR history view shows the same rank for every
+  supported season from one KV read per season; a season the job hasn't ranked the team
+  in shows "No rank".
 - **Record** counts the scored qualification and playoff matches the team played; practice
   matches are left out.
 
@@ -158,6 +164,7 @@ For maintainers: run `/factory run` in Claude Code to build the labeled issues;
 | `GET /api/team/:num` | Team info (also checks the team is registered) |
 | `GET /api/team/:num/summary` | Team info and the season's events in date order, each with its details and `status` (`upcoming`, `live` or `completed`) but no stats; `oprRank` is the team's season rank by best event OPR (`{ rank, of, topPercent, bestOpr, event }`), or `null` until the scheduled job has ranked the team. It makes two FTC calls however many events there are |
 | `GET /api/team/:num/event/:code` | One of the team's events: details, status, rank, record, OPR, auto/teleop OPR and the team's matches; a live event also lists `upcomingMatches` with predicted scores. `:code` must be 1 to 16 letters or digits (else 400) and is matched without regard to case against the team's own event list (404 when the team isn't listed at it). The team page and the alliance builder request each live and completed event this way, in parallel |
+| `GET /api/team/:num/history` | The team's season OPR rank in every supported season, newest first: `{ team, seasons: [{ season, rank, of, topPercent, bestOpr, event }] }`, with every field but `season` `null` where the team has no rank. One KV read per season and no FTC calls; it ignores `?season=` beyond validating it |
 | `GET /api/teams/search?q=` | Teams in the current season only, by number prefix or name substring; up to 10 results. Returns 503 until the scheduled job has loaded the team list for the first time |
 
 Add `?season=YYYY` to the team endpoints to use a different season. Only the supported
