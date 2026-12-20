@@ -3,7 +3,7 @@ const STORAGE_KEY = "ftcScout.team";
 const SEASON_KEY = "ftcScout.season";
 
 const $ = (id) => document.getElementById(id);
-const views = ["view-select", "view-home", "view-alliance", "view-loading", "view-error"];
+const views = ["view-select", "view-home", "view-alliance", "view-history", "view-loading", "view-error"];
 let lastAction = null;
 
 function show(view) {
@@ -52,6 +52,10 @@ function fmtDates(start, end) {
   const e = end ? new Date(end.slice(0, 10) + "T12:00:00") : s;
   if (s.toDateString() === e.toDateString()) return s.toLocaleDateString(undefined, opts);
   return `${s.toLocaleDateString(undefined, { month: "short", day: "numeric" })} – ${e.toLocaleDateString(undefined, opts)}`;
+}
+// A season as the picker labels it: 2026 → "2026–27".
+function seasonLabel(y) {
+  return `${y}–${String(y + 1).slice(2)}`;
 }
 function ordinal(n) {
   const s = ["th", "st", "nd", "rd"], v = n % 100;
@@ -545,8 +549,10 @@ function renderHome(d) {
     </div>
 
     <div id="home-stats">${statsHtml(d.events)}</div>
-${r ? `    <div class="opr-rank">OPR rank #${esc(fmtInt(r.rank))} of ${esc(fmtInt(r.of))} teams · top ${esc(fmtInt(r.topPercent))}%</div>
-` : ""}
+    <div class="opr-rank-row">
+${r ? `      <div class="opr-rank">OPR rank #${esc(fmtInt(r.rank))} of ${esc(fmtInt(r.of))} teams · top ${esc(fmtInt(r.topPercent))}%</div>
+` : ""}      <button type="button" id="opr-history-btn" class="link-btn opr-history-btn">OPR history ›</button>
+    </div>
     <h2 class="section-title">OPR by event</h2>
     <div id="opr-chart-slot">${oprChart(d.events, t.number)}</div>
 ${live.length ? `
@@ -559,6 +565,145 @@ ${live.length ? `
     <h2 class="section-title">Past events <span class="count">${past.length}</span></h2>
     ${eventList(past, "No events played yet this season.")}
   `;
+}
+
+// ------------------------------------------------------------------ OPR history
+
+let lastHistory = null; // the shown /history response, redrawn on resize
+let historyToken = 0; // changes on every open, so a late response from an older open is dropped
+let historyChartWidth = window.innerWidth;
+
+$("home-content").addEventListener("click", (e) => {
+  if (e.target.closest("#opr-history-btn") && lastSummary) openHistory(lastSummary.team);
+});
+
+// Back shows the team page as it is, or reloads it when the season picker changed while away.
+$("history-back").addEventListener("click", () => {
+  const season = $("season-select").value;
+  if (lastSummary && (!season || lastSummary.season === Number(season))) return show("view-home");
+  loadHome(homeNum);
+});
+
+window.addEventListener("resize", () => {
+  if (window.innerWidth === historyChartWidth || !lastHistory || $("view-history").hidden) return;
+  historyChartWidth = window.innerWidth;
+  $("history-chart-slot").innerHTML = historyChart(lastHistory);
+});
+
+// Opens the history view for a team ({ number, name }) and loads every season's world rank.
+async function openHistory(t) {
+  const token = ++historyToken;
+  lastHistory = null;
+  $("history-title").innerHTML =
+    `<span class="team-number">${esc(t.number)}</span> <span class="team-name">${esc(t.name || "")}</span>`;
+  $("history-content").innerHTML = '<p class="muted">Loading OPR history…</p>';
+  show("view-history");
+  window.scrollTo(0, 0);
+  let data;
+  try {
+    data = await api(`/api/team/${t.number}/history`);
+  } catch (err) {
+    if (token !== historyToken) return;
+    $("history-content").innerHTML = `<p class="error">${esc(err.message)}</p>`;
+    return;
+  }
+  if (token !== historyToken) return;
+  lastHistory = data;
+  historyChartWidth = window.innerWidth;
+  renderHistory(data);
+}
+
+// The best season (lowest topPercent, the newer on a tie), the chart and the table, newest first.
+function renderHistory(d) {
+  const ranked = d.seasons.filter((s) => s.rank != null);
+  if (!ranked.length) {
+    $("history-content").innerHTML = '<div class="empty">No world rank yet</div>';
+    return;
+  }
+  const best = ranked.reduce((b, s) => (s.topPercent < b.topPercent ? s : b)); // seasons come newest first
+  const rows = d.seasons.map((s) => s.rank == null
+    ? `<tr><th scope="row">${esc(seasonLabel(s.season))}</th><td colspan="4" class="muted">No rank</td></tr>`
+    : `<tr><th scope="row">${esc(seasonLabel(s.season))}</th><td>#${esc(fmtInt(s.rank))} of ${esc(fmtInt(s.of))}</td>` +
+      `<td>top ${esc(fmtInt(s.topPercent))}%</td><td>${esc(fmtNum(s.bestOpr))}</td><td>${esc(s.event)}</td></tr>`).join("");
+  $("history-content").innerHTML = `
+    <p class="history-best">Best season: ${esc(seasonLabel(best.season))} · top ${esc(fmtInt(best.topPercent))}%</p>
+    <div id="history-chart-slot">${historyChart(d)}</div>
+    <div class="history-table-wrap">
+      <table class="history-table">
+        <thead><tr><th scope="col">Season</th><th scope="col">World rank</th><th scope="col">Top %</th><th scope="col">Best OPR</th><th scope="col">Event</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+}
+
+// One season's point label, as the fewest lines that fit `width` (about 7.5 units per character).
+function historyLabel(s, width) {
+  const rank = `#${fmtInt(s.rank)}`, of = `of ${fmtInt(s.of)}`;
+  const pct = `top ${fmtInt(s.topPercent)}%`, opr = `OPR ${fmtNum(s.bestOpr)}`;
+  const layouts = [
+    [`${rank} ${of} · ${pct} · ${opr}`],
+    [`${rank} ${of}`, `${pct} · ${opr}`],
+    [`${rank} ${of}`, pct, opr],
+    [rank, of, pct, opr],
+  ];
+  return layouts.find((lines) => Math.max(...lines.map((l) => l.length)) * 7.5 <= width) || layouts[3];
+}
+
+// Inline-SVG chart of the world percentile per season, oldest on the left and the best percentile on top.
+// Each season has its own column, so labels never reach a neighbour's; an unranked season breaks the line.
+function historyChart(d) {
+  const seasons = [...d.seasons].reverse();
+  const worst = Math.max(...seasons.filter((s) => s.rank != null).map((s) => s.topPercent));
+  const step = Math.max(1, niceStep(worst / 4));
+  const hi = Math.ceil(worst / step) * step;
+  const ticks = [];
+  for (let t = 0; t <= hi; t += step) ticks.push(t);
+
+  // The same width rule as oprChart, so the 13px labels stay 13px on a phone.
+  const W = Math.max(280, Math.min(960, window.innerWidth) - 50);
+  const left = `top ${hi}%`.length * 7 + 10, right = 8, top = 12, bottom = 32;
+  const col = (W - left - right) / seasons.length;
+  const labels = seasons.map((s) => (s.rank == null ? null : historyLabel(s, col - 8)));
+  const labelH = Math.max(...labels.map((l) => (l ? l.length : 1))) * 15;
+  const plotH = Math.max(200, 2 * (labelH + 28)); // room for a label above or below any point
+  const H = top + plotH + bottom;
+  const x = (i) => left + (i + 0.5) * col;
+  const y = (v) => top + (v / hi) * plotH;
+  const r = (n) => Math.round(n * 10) / 10;
+
+  const grid = ticks.map((t) => `
+      <line class="opr-grid" x1="${left}" x2="${W - right}" y1="${r(y(t))}" y2="${r(y(t))}"></line>
+      ${t ? `<text class="opr-tick" x="${left - 6}" y="${r(y(t))}" text-anchor="end" dominant-baseline="middle">top ${t}%</text>` : ""}`).join("");
+  // One polyline per run of adjacent ranked seasons, so no segment crosses an unranked one.
+  const runs = [[]];
+  seasons.forEach((s, i) => {
+    if (s.rank == null) runs.push([]);
+    else runs[runs.length - 1].push(`${r(x(i))},${r(y(s.topPercent))}`);
+  });
+  const lines = runs.filter((run) => run.length > 1)
+    .map((run) => `<polyline class="opr-line" points="${run.join(" ")}"></polyline>`).join("");
+  const marks = seasons.map((s, i) => {
+    const season = `<text class="opr-label" x="${r(x(i))}" y="${H - 8}" text-anchor="middle">${esc(seasonLabel(s.season))}</text>`;
+    if (s.rank == null) {
+      return `${season}
+      <text class="opr-label" x="${r(x(i))}" y="${r(top + plotH / 2)}" text-anchor="middle" dominant-baseline="middle">no rank</text>`;
+    }
+    const cy = y(s.topPercent), text = labels[i];
+    // Above the point, unless the label would reach above the top grid line
+    const above = cy - 10 - (text.length - 1) * 15 - 13 >= top;
+    const first = above ? cy - 10 - (text.length - 1) * 15 : cy + 22;
+    const tspans = text.map((l, j) => `<tspan x="${r(x(i))}" y="${r(first + j * 15)}">${esc(l)}</tspan>`).join("");
+    return `${season}
+      <circle class="opr-point" cx="${r(x(i))}" cy="${r(cy)}" r="5"><title>${esc(seasonLabel(s.season))}: ${esc(historyLabel(s, Infinity)[0])} · ${esc(s.event)}</title></circle>
+      <text class="opr-value" text-anchor="middle">${tspans}</text>`;
+  }).join("");
+
+  return `
+    <div class="opr-chart">
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="World OPR percentile by season for team ${esc(d.team)}">
+        ${grid}${lines}${marks}
+      </svg>
+    </div>`;
 }
 
 // ------------------------------------------------------------------ alliance builder
@@ -914,11 +1059,14 @@ slots.forEach((_, i) => {
 // ------------------------------------------------------------------ season picker
 
 // Reloads the current view for the new season: the team page (or its loading or error view), each
-// filled alliance slot (dropping the event, so slots use season-latest OPRs), or nothing on team selection.
+// filled alliance slot (dropping the event, so slots use season-latest OPRs), or nothing on team selection
+// or the OPR history view, which covers every season (its Back reloads the team page for the new season).
 $("season-select").addEventListener("change", () => {
   localStorage.setItem(SEASON_KEY, $("season-select").value);
   if (!$("view-select").hidden) {
     $("select-error").hidden = true;
+  } else if (!$("view-history").hidden) {
+    // nothing to reload
   } else if (!$("view-alliance").hidden) {
     setAllianceEvent(null);
     slots.forEach((s, i) => {
@@ -936,7 +1084,7 @@ $("season-select").addEventListener("change", () => {
   try {
     const cfg = await api("/api/config");
     const select = $("season-select");
-    select.innerHTML = cfg.seasons.map((y) => `<option value="${y}">${y}–${String(y + 1).slice(2)}</option>`).join("");
+    select.innerHTML = cfg.seasons.map((y) => `<option value="${y}">${seasonLabel(y)}</option>`).join("");
     const stored = parseInt(localStorage.getItem(SEASON_KEY), 10);
     select.value = String(cfg.seasons.includes(stored) ? stored : cfg.season);
     select.hidden = false;
