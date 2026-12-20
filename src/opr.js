@@ -5,7 +5,7 @@ import { ApiError } from "./ftc.js";
 import { computeOpr, eventStatus, isScored, parseDate, qualAlliances, round2, todayUtc } from "./summary.js";
 import { requireKv, runRecord } from "./teams.js";
 
-export const OPR_EVENTS_PER_RUN = 10; // event match fetches per scheduled run, besides the event list
+export const OPR_EVENTS_PER_RUN = 20; // event match fetches per scheduled run, besides the event list
 export const OPR_LIVE_REFRESH = 3600; // seconds; a live event is fetched again after this
 export const OPR_EVENT_LIST_REFRESH = 21600; // seconds; an incomplete season's event list is reloaded after this
 export const OPR_FINAL_GRACE_DAYS = 3; // UTC days after its end date that an ended event stays refetchable
