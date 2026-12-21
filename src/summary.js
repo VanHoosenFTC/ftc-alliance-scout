@@ -110,6 +110,19 @@ export function eventStatus(ev, today) {
   return "live";
 }
 
+/** The event's stream URLs: liveStreamUrl then webcasts, trimmed, http(s) only, without duplicates. */
+export function eventVideos(ev) {
+  const raw = [ev.liveStreamUrl, ...(Array.isArray(ev.webcasts) ? ev.webcasts : [])];
+  const videos = [];
+  for (const value of raw) {
+    if (typeof value !== "string") continue;
+    const url = value.trim();
+    if (!URL.canParse(url) || !["http:", "https:"].includes(new URL(url).protocol)) continue;
+    if (!videos.includes(url)) videos.push(url);
+  }
+  return videos;
+}
+
 /** The event's detail fields and status: how the summary lists each event. */
 function eventDetails(ev, status) {
   return {
@@ -123,6 +136,7 @@ function eventDetails(ev, status) {
     city: get(ev, "city"),
     stateprov: get(ev, "stateprov"),
     country: get(ev, "country"),
+    videos: eventVideos(ev),
     status,
   };
 }

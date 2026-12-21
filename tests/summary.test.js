@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { API_BASE, ApiError, createClient } from "../src/ftc.js";
 import {
-  allianceTeams, computeOpr, eventStatus, eventSummary, isScored, npQualAlliances, parseDate, solveLinear,
+  allianceTeams, computeOpr, eventStatus, eventSummary, eventVideos, isScored, npQualAlliances, parseDate, solveLinear,
   teamEvent, teamInfo, teamSummary, todayUtc,
 } from "../src/summary.js";
 import {
@@ -138,7 +138,7 @@ describe("eventSummary", () => {
   it("has the expected fields and defaults", async () => {
     const s = await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY);
     expect(Object.keys(s)).toEqual(["code", "name", "type", "remote", "dateStart", "dateEnd", "venue",
-      "city", "stateprov", "country", "status", "record", "rank", "teamCount", "opr", "autoOpr",
+      "city", "stateprov", "country", "videos", "status", "record", "rank", "teamCount", "opr", "autoOpr",
       "teleopOpr", "oprRank", "matchesPlayed", "matches", "upcomingMatches", "qualRecord"]);
     expect(s).toMatchObject({ code: "USMIQ1", type: "Qualifier", remote: false, venue: "Gym" });
     const f = await eventSummary(noCalls(), 2026, EVENT_FUTURE, 1, TODAY);
@@ -546,10 +546,10 @@ describe("team", () => {
       ["USMIQ1", "completed"], ["USMILIVE", "live"], ["USMIQ9", "upcoming"]]);
     expect(s.events[0]).toEqual({ code: "USMIQ1", name: "Past Qualifier", type: "Qualifier", remote: false,
       dateStart: "2026-11-01T00:00:00", dateEnd: "2026-11-01T00:00:00", venue: "Gym", city: "Rochester",
-      stateprov: "MI", country: "USA", status: "completed" });
+      stateprov: "MI", country: "USA", videos: [], status: "completed" });
     for (const e of s.events) {
       expect(Object.keys(e)).toEqual(["code", "name", "type", "remote", "dateStart", "dateEnd", "venue", "city",
-        "stateprov", "country", "status"]);
+        "stateprov", "country", "videos", "status"]);
     }
   });
 
@@ -564,6 +564,35 @@ describe("team", () => {
     const events = [{ ...EVENT_FUTURE, code: "B" }, { code: "A", dateStart: null }, { ...EVENT_FUTURE, code: "C" }];
     const s = await teamSummary(fakeApi({ events }), 2026, 1, TODAY);
     expect(s.events.map((e) => e.code)).toEqual(["A", "B", "C"]); // stable within equal dates
+  });
+});
+
+describe("eventVideos", () => {
+  const STREAMED = {
+    liveStreamUrl: "https://youtube.com/live/a",
+    webcasts: ["https://youtube.com/live/a", "https://twitch.tv/b", "javascript:alert(1)", "ftp://x/y", "not a url", "", 5],
+  };
+
+  it("keeps http(s) URLs from liveStreamUrl then webcasts, without duplicates or other values", () => {
+    expect(eventVideos(STREAMED)).toEqual(["https://youtube.com/live/a", "https://twitch.tv/b"]);
+    expect(eventVideos({ liveStreamUrl: " http://a.tv/x ", webcasts: ["https://b.tv/y", "https://b.tv/y",
+      "/relative", "http://", "data:text/html,x", null, {}, "  "] })).toEqual(["http://a.tv/x", "https://b.tv/y"]);
+    expect(eventVideos({ webcasts: ["https://b.tv/y"] })).toEqual(["https://b.tv/y"]);
+  });
+
+  it("is empty with neither field, or with nothing usable in them", () => {
+    expect(eventVideos({})).toEqual([]);
+    expect(eventVideos({ liveStreamUrl: "", webcasts: "https://a.tv/x" })).toEqual([]);
+    expect(eventVideos({ liveStreamUrl: null, webcasts: null })).toEqual([]);
+  });
+
+  it("teamSummary and teamEvent return each event's videos", async () => {
+    const events = [{ ...EVENT_PAST, ...STREAMED }, EVENT_FUTURE];
+    const expected = ["https://youtube.com/live/a", "https://twitch.tv/b"];
+    const s = await teamSummary(fakeApi({ events }), 2026, 1, TODAY);
+    expect(s.events.map((e) => [e.code, e.videos])).toEqual([["USMIQ1", expected], ["USMIQ9", []]]);
+    expect((await teamEvent(fakeApi({ events }), 2026, 1, "USMIQ1", TODAY)).videos).toEqual(expected);
+    expect((await teamEvent(fakeApi({ events }), 2026, 1, "USMIQ9", TODAY)).videos).toEqual([]);
   });
 });
 
