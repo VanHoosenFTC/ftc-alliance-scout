@@ -351,7 +351,7 @@ function videoLinks(ev) {
 }
 
 // Shown under a "Matches" summary when the block has at least one row to tap.
-const MATCH_HELP = '<div class="match-help muted">Tap a match to open it in the alliance builder.</div>';
+const MATCH_HELP = '<div class="match-help">Tap a match to open it in the alliance builder.</div>';
 
 function matchRow(m, code, index) {
   const teams = (list) => (list && list.length ? list.map(esc).join(", ") : "—");
@@ -366,7 +366,7 @@ function matchRow(m, code, index) {
       </span>
       <span class="match-score">${m.alliance === "red" ? `<b>${red}</b>` : red}-${m.alliance === "blue" ? `<b>${blue}</b>` : blue}</span>
       <span class="match-result ${result}">${esc(m.result)}</span>
-      <span class="match-open" aria-hidden="true"><span class="match-open-label">Alliance builder</span> <span class="match-chevron">›</span></span>
+      <span class="match-open" aria-hidden="true"><span class="match-open-label">Alliance builder</span><span class="match-open-short">Builder</span> <span class="match-chevron">›</span></span>
       <span class="visually-hidden">Open in alliance builder</span>
     </button>`;
 }
@@ -388,7 +388,7 @@ function upcomingRow(m, code, index) {
       </span>
       <span class="match-score">${score}</span>
       <span class="match-result"></span>
-      <span class="match-open" aria-hidden="true"><span class="match-open-label">Alliance builder</span> <span class="match-chevron">›</span></span>
+      <span class="match-open" aria-hidden="true"><span class="match-open-label">Alliance builder</span><span class="match-open-short">Builder</span> <span class="match-chevron">›</span></span>
       <span class="visually-hidden">Open in alliance builder</span>
     </button>`;
 }
