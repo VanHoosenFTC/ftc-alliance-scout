@@ -62,11 +62,11 @@ export function matchScore(matchNumber, [redAuto, redTeleop], [blueAuto, blueTel
   };
 }
 
-/** A fake ftcGet(path, params) answering like the FTC API for one team. */
+/** A fake ftcGet(path, params) answering like the FTC API for one team; videos(ids) returns `videos` (null by default). */
 export function fakeApi({
-  rankings, rankingsError, scores, scoresError, schedule, scheduleError, teams, events, matches,
+  rankings, rankingsError, scores, scoresError, schedule, scheduleError, teams, events, matches, videos = null,
 } = {}) {
-  return vi.fn(async (path) => {
+  const api = vi.fn(async (path) => {
     if (path.endsWith("/teams")) return { teams: teams ?? [{ teamNumber: 1, nameShort: "Bots" }] };
     if (path.endsWith("/events")) return { events: events ?? [EVENT_FUTURE, EVENT_PAST] };
     if (path.includes("/matches/")) return { matches: matches ?? MATCHES };
@@ -89,6 +89,8 @@ export function fakeApi({
     }
     throw new Error(`unexpected path ${path}`);
   });
+  api.videos = vi.fn(async () => videos);
+  return api;
 }
 
 export function team(number, short = null, full = null, extra = {}) {

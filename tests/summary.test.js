@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { API_BASE, ApiError, createClient } from "../src/ftc.js";
 import {
-  allianceTeams, computeOpr, eventStatus, eventSummary, eventVideos, isScored, npQualAlliances, parseDate, solveLinear,
-  teamEvent, teamInfo, teamSummary, todayUtc,
+  WATCH_LEAD_IN, allianceTeams, computeOpr, eventStatus, eventSummary, eventVideos, eventYoutubeIds, isScored,
+  matchInstant, npQualAlliances, parseDate, solveLinear, teamEvent, teamInfo, teamSummary, todayUtc, watchUrl,
+  youtubeId,
 } from "../src/summary.js";
 import {
   EVENT_FUTURE, EVENT_PAST, MATCHES, TODAY, fakeApi, match, matchScore, scheduled, serveUpstream,
@@ -206,7 +207,7 @@ describe("eventSummary", () => {
     const ms = s.matches;
     expect(ms).toHaveLength(5); // unscored and team-less matches left out
     expect(ms[0]).toEqual({ name: "Qualification 1", level: "Qual", alliance: "red", partners: [2],
-      opponents: [3, 4], redScore: 100, blueScore: 50, result: "W" });
+      opponents: [3, 4], redScore: 100, blueScore: 50, result: "W", watchUrl: null });
     expect(ms[1].result).toBe("L");
     expect(ms[1].partners).toEqual([3]);
     expect(ms[1].name).toBe("Match 2");
@@ -623,5 +624,159 @@ describe("teamEvent", () => {
     expect(api).toHaveBeenCalledTimes(1);
     const empty = vi.fn(async () => ({}));
     await expect(teamEvent(empty, 2026, 1, "USMIQ1")).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe("youtube watch links", () => {
+  const ID = "abcDEF123_-";
+  const ID2 = "zyxWVU98765";
+
+  it("youtubeId accepts watch?v=, /live/ and youtu.be/ on each accepted host", () => {
+    for (const host of ["youtube.com", "www.youtube.com", "m.youtube.com"]) {
+      expect(youtubeId(`https://${host}/watch?v=${ID}`)).toBe(ID);
+      expect(youtubeId(`https://${host}/watch?v=${ID}&t=42s`)).toBe(ID);
+      expect(youtubeId(`http://${host}/live/${ID}`)).toBe(ID);
+      expect(youtubeId(`https://${host}/live/${ID}?si=share`)).toBe(ID);
+    }
+    expect(youtubeId(`https://youtu.be/${ID}`)).toBe(ID);
+    expect(youtubeId(`https://youtu.be/${ID}?si=abc&t=5`)).toBe(ID);
+    expect(youtubeId(`https://WWW.YouTube.com/watch?feature=x&v=${ID}`)).toBe(ID);
+  });
+
+  it("youtubeId rejects IDs of the wrong length or with bad characters, other hosts and non-YouTube URLs", () => {
+    for (const url of [
+      "https://www.youtube.com/watch?v=abcDEF123_", // 10 characters
+      "https://www.youtube.com/watch?v=abcDEF123_-x", // 12 characters
+      "https://www.youtube.com/watch?v=abcDEF123_!",
+      "https://youtu.be/abcDEF12.45",
+      `https://youtu.be/${ID}/extra`,
+      `https://www.youtube.com/live/${ID}/x`,
+      "https://www.youtube.com/watch",
+      `https://www.youtube.com/embed/${ID}`,
+      `https://music.youtube.com/watch?v=${ID}`,
+      `https://youtube.com.evil.example/watch?v=${ID}`,
+      `https://www.twitch.tv/${ID}`,
+      `ftp://youtu.be/${ID}`,
+      "not a url", null, undefined, 42,
+    ]) expect(youtubeId(url), String(url)).toBeNull();
+  });
+
+  it("eventYoutubeIds keeps eventVideos order and drops duplicates and non-YouTube streams", () => {
+    expect(eventYoutubeIds({ liveStreamUrl: `https://youtu.be/${ID2}`,
+      webcasts: ["https://twitch.tv/x", `https://www.youtube.com/watch?v=${ID}`, `https://youtube.com/live/${ID2}`] }))
+      .toEqual([ID2, ID]);
+    expect(eventYoutubeIds({})).toEqual([]);
+  });
+
+  it("matchInstant reads a zone-less time in the event timezone, and an explicit Z or offset as given", () => {
+    // 2026-10-31 is EDT (UTC-4); 2026-11-01 is EST (UTC-5): US DST ends at 02:00 that day
+    expect(matchInstant("2026-10-31T09:05:30.7", "America/Detroit")).toBe(Date.parse("2026-10-31T13:05:30.700Z"));
+    expect(matchInstant("2026-11-01T09:05:30.7", "America/Detroit")).toBe(Date.parse("2026-11-01T14:05:30.700Z"));
+    expect(matchInstant("2026-11-01T09:05", "Europe/Berlin")).toBe(Date.parse("2026-11-01T08:05:00Z"));
+    expect(matchInstant("2026-11-01T09:00:00Z", undefined)).toBe(Date.parse("2026-11-01T09:00:00Z"));
+    expect(matchInstant("2026-11-01T09:00:00-04:00", "Asia/Tokyo")).toBe(Date.parse("2026-11-01T13:00:00Z"));
+  });
+
+  it("matchInstant is null for a missing or invalid timezone, time or date", () => {
+    expect(matchInstant("2026-11-01T09:00:00", undefined)).toBeNull();
+    expect(matchInstant("2026-11-01T09:00:00", "")).toBeNull();
+    expect(matchInstant("2026-11-01T09:00:00", "Not/AZone")).toBeNull();
+    expect(matchInstant(null, "America/Detroit")).toBeNull();
+    expect(matchInstant("yesterday", "America/Detroit")).toBeNull();
+    expect(matchInstant("2026-02-30T09:00:00", "America/Detroit")).toBeNull();
+    expect(matchInstant("2026-11-01T25:00:00", "America/Detroit")).toBeNull();
+    expect(matchInstant("2026-11-01T09:00:00+99:00", "America/Detroit")).toBeNull();
+  });
+
+  it("watchUrl subtracts the lead-in, floors fractional seconds and clamps to 0 in the first 10 s", () => {
+    expect(WATCH_LEAD_IN).toBe(10);
+    const start = Date.parse("2026-11-01T13:00:00Z");
+    const streams = [{ id: ID, start, end: start + 3600e3 }];
+    expect(watchUrl(start + 330_700, streams)).toBe(`https://www.youtube.com/watch?v=${ID}&t=320s`);
+    expect(watchUrl(start + 10_999, streams)).toBe(`https://www.youtube.com/watch?v=${ID}&t=0s`);
+    expect(watchUrl(start + 9_000, streams)).toBe(`https://www.youtube.com/watch?v=${ID}&t=0s`);
+    expect(watchUrl(start, streams)).toBe(`https://www.youtube.com/watch?v=${ID}&t=0s`);
+    expect(watchUrl(start + 11_000, streams)).toBe(`https://www.youtube.com/watch?v=${ID}&t=1s`);
+    expect(watchUrl(null, streams)).toBeNull();
+  });
+
+  it("watchUrl gives null before the stream starts and after it ends; a live stream runs until now", () => {
+    const start = Date.parse("2026-11-01T13:00:00Z");
+    const ended = [{ id: ID, start, end: start + 3600e3 }];
+    expect(watchUrl(start - 1000, ended)).toBeNull();
+    expect(watchUrl(start + 3600e3 + 1, ended)).toBeNull();
+    expect(watchUrl(start + 3600e3, ended)).toBe(`https://www.youtube.com/watch?v=${ID}&t=3590s`);
+    const live = [{ id: ID, start, end: null }];
+    expect(watchUrl(start + 60e3, live, start + 120e3)).toBe(`https://www.youtube.com/watch?v=${ID}&t=50s`);
+    expect(watchUrl(start + 180e3, live, start + 120e3)).toBeNull(); // in the future of the stream
+  });
+
+  describe("eventSummary", () => {
+    const DAY1 = { id: ID, liveStreamingDetails: {
+      actualStartTime: "2026-10-31T13:00:00Z", actualEndTime: "2026-10-31T22:00:00Z" } };
+    const DAY2 = { id: ID2, liveStreamingDetails: {
+      actualStartTime: "2026-11-01T14:00:00Z", actualEndTime: "2026-11-01T22:00:00Z" } };
+    const ev = { ...EVENT_PAST, timezone: "America/Detroit", liveStreamUrl: `https://youtu.be/${ID}`,
+      webcasts: [`https://www.youtube.com/live/${ID2}`, "https://twitch.tv/ftc"] };
+    const timed = (time, opts) => ({ ...match([1, 2], [3, 4], 10, 5, opts), actualStartTime: time });
+
+    it("several videos: picks the video whose span holds the match, and null when none does", async () => {
+      const matches = [
+        timed("2026-10-31T09:05:30.7", { description: "Q1" }), // day 1, 330.7 s in
+        timed("2026-11-01T09:01:00", { description: "Q2" }), // day 2 (EST), 60 s in
+        timed("2026-11-01T20:00:00", { description: "Q3" }), // after day 2's stream ended
+        timed(null, { description: "Q4" }),
+      ];
+      const api = fakeApi({ matches, videos: [DAY2, DAY1, { id: "other123456", liveStreamingDetails: {} }] });
+      const s = await eventSummary(api, 2026, ev, 1, TODAY);
+      expect(api.videos.mock.calls).toEqual([[[ID, ID2]]]);
+      expect(Object.fromEntries(s.matches.map((m) => [m.name, m.watchUrl]))).toEqual({
+        Q1: `https://www.youtube.com/watch?v=${ID}&t=320s`,
+        Q2: `https://www.youtube.com/watch?v=${ID2}&t=50s`,
+        Q3: null,
+        Q4: null,
+      });
+      expect(s.videos).toEqual(eventVideos(ev));
+    });
+
+    it("the first video in eventVideos order wins when spans overlap; items without a start are skipped", async () => {
+      const both = { id: ID2, liveStreamingDetails: { actualStartTime: "2026-10-31T12:00:00Z" } };
+      const noStart = { id: ID, liveStreamingDetails: { scheduledStartTime: "2026-10-31T12:00:00Z" } };
+      const api = fakeApi({ matches: [timed("2026-10-31T09:05:30")], videos: [both, DAY1] });
+      expect((await eventSummary(api, 2026, ev, 1, TODAY)).matches[0].watchUrl)
+        .toBe(`https://www.youtube.com/watch?v=${ID}&t=320s`);
+      const skipped = fakeApi({ matches: [timed("2026-10-31T09:05:30")], videos: [noStart, both] });
+      expect((await eventSummary(skipped, 2026, ev, 1, TODAY)).matches[0].watchUrl)
+        .toBe(`https://www.youtube.com/watch?v=${ID2}&t=3920s`);
+    });
+
+    it("a missing timezone or a failed videos call leaves every watchUrl null", async () => {
+      const matches = [timed("2026-10-31T09:05:30")];
+      const noZone = await eventSummary(fakeApi({ matches, videos: [DAY1] }), 2026, { ...ev, timezone: undefined }, 1,
+        TODAY);
+      expect(noZone.matches[0].watchUrl).toBeNull();
+      const failed = await eventSummary(fakeApi({ matches, videos: null }), 2026, ev, 1, TODAY);
+      expect(failed.matches.map((m) => m.watchUrl)).toEqual([null]);
+      expect(failed.record).toEqual({ wins: 1, losses: 0, ties: 0 });
+    });
+
+    it("makes no videos call without a YouTube stream or without a match start time", async () => {
+      const noStream = fakeApi({ matches: [timed("2026-10-31T09:05:30")] });
+      await eventSummary(noStream, 2026, { ...ev, liveStreamUrl: "https://twitch.tv/x", webcasts: [] }, 1, TODAY);
+      expect(noStream.videos).not.toHaveBeenCalled();
+      const untimed = fakeApi({ matches: [timed(null)] });
+      expect((await eventSummary(untimed, 2026, ev, 1, TODAY)).matches[0].watchUrl).toBeNull();
+      expect(untimed.videos).not.toHaveBeenCalled();
+    });
+
+    it("upcoming rows get no watchUrl field", async () => {
+      const live = { ...ev, code: "USMILIVE", dateStart: `${TODAY}T00:00:00`, dateEnd: `${TODAY}T00:00:00` };
+      const api = fakeApi({ matches: [timed("2026-10-31T09:05:30", { matchNumber: 1 })], videos: [DAY1],
+        schedule: [scheduled(9, [1, 2], [3, 4])] });
+      const s = await eventSummary(api, 2026, live, 1, TODAY);
+      expect(s.upcomingMatches).toHaveLength(1);
+      expect(s.upcomingMatches[0]).not.toHaveProperty("watchUrl");
+      expect(s.matches[0].watchUrl).toBe(`https://www.youtube.com/watch?v=${ID}&t=320s`);
+    });
   });
 });
