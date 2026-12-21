@@ -202,8 +202,14 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   prediction from the npOPR sums. Each
   alliance panel shows each team's npOPR, auto and teleop OPR, the alliance
   sums, and rule-based strategy notes grouped as Game plan, Autonomous, Teleop
-  and Defense, with the thresholds as named constants in `app.js`
-  (`WEAK_AUTO_RATIO`, `DEFENSE_RATIO`).
+  and Defense. Each note leads with an instruction to the drive team, one call
+  per decision, with the numbers after it. The "we defend" rule fires when the
+  alliance is behind or tied on the prediction, the other alliance's top teleop
+  scorer has at least `DEFENSE_TARGET_SHARE` of its teleop, and our lower teleop
+  scorer is under `DEFENSE_RATIO` of that target; the same rule with the
+  alliances swapped adds an "expect defense" note. The thresholds are named
+  constants in `app.js` (`WEAK_AUTO_RATIO`, `DEFENSE_RATIO`,
+  `DEFENSE_TARGET_SHARE`).
   `styles.css` holds the design tokens in `:root`. `favicon.svg` is the site icon,
   linked from `index.html`'s `<head>`: hand-written SVG in the alliance red and blue.
   `index.html` has a static footer that credits the FTC Events API; it must stay
