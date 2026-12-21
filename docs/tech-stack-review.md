@@ -210,10 +210,22 @@ and 1,000 writes per day, 1 GB of storage and 25 MiB per value
    rate limits or revokes it, the whole app fails at once. R1 and R4 soften this;
    nothing removes it.
 2. **The Workers Free daily request limit.** Past 100,000 Worker requests a day,
-   every `/api/*` request gets a 429 until midnight UTC while static assets still
-   load, because `/api/*` runs the Worker first
-   ([static assets billing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/),
-   [wrangler.toml:21](../wrangler.toml#L21)). See [Cost](#cost).
+   until the reset at 00:00 UTC, Cloudflare stops running the Worker and returns
+   **Error 1027**
+   ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/#daily-requests)).
+   That page describes a fail mode toggled per *route*: fail open bypasses the
+   Worker, fail closed returns the 1027 error page. This app is served on
+   *custom domains*, not routes ([wrangler.toml:9-12](../wrangler.toml#L9-L12)), so
+   there is no route to toggle and no origin to fall through to: every request
+   that reaches the Worker, which is every `/api/*` request
+   ([wrangler.toml:21](../wrangler.toml#L21)), fails, so team pages, search and the
+   builder stop working. Static pages keep loading, because requests to static
+   assets are free and don't invoke the Worker
+   ([static assets billing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/));
+   that page describes a different over-limit status for `run_worker_first` paths,
+   so the exact status the browser gets should be confirmed from the Workers
+   metrics if it ever happens. Either way the app's data is unavailable for the
+   rest of the UTC day. See [Cost](#cost).
 3. **The cron.** If it stops, search keeps serving the last team list and the
    season ranks freeze, and nothing tells anyone: the admin view shows it only if
    someone opens it. O2 adds a health check.
@@ -241,7 +253,10 @@ and 1,000 writes per day, 1 GB of storage and 25 MiB per value
   which no longer change). When the upstream call fails with a 429, a 5xx or a
   network error (502), return the entry if it is still within its window, instead
   of throwing. Mark the call `cache: "stale"` in the request's log line. A 401 or
-  404 still throws. Past the window the entry has been evicted, so the call fails
+  404 still throws. Past the window the entry has expired, and `cache.match`
+  returns nothing for an expired entry
+  ([Cache API docs](https://developers.cloudflare.com/workers/runtime-apis/cache/)),
+  so the call fails
   exactly as it does today and the page shows the same error.
 - **Alternatives considered:** `stale-if-error` headers (the Cache API ignores
   them on `cache.put`/`cache.match`:
@@ -538,8 +553,7 @@ error rate and CPU and wall time percentiles, free
   and each event's `logs` and `exceptions` fields share a 16,384-character limit
   before they are truncated
   ([Logpush limits](https://developers.cloudflare.com/workers/observability/logs/logpush/#limits)).
-  What Logpush adds over Workers Logs is retention beyond 7 days in storage we
-  control; this review recommends nothing that needs that.
+  This review recommends nothing that needs Logpush.
 - A health endpoint and a status line in the admin view: ours to build (O2).
 
 ### O1. Turn on Workers Issues and add saved queries and an alert
@@ -776,10 +790,9 @@ reliability during events, then headroom, then maintainability. M6 (JSDoc and
 ### 1. Run factory/checks.sh on every pull request with GitHub Actions
 
 Add a GitHub Actions workflow that runs `bash factory/checks.sh` on every pull
-request and on every push to `main`, on Node 22, and fails when it fails. Document
-in README.md that the check must pass before merging.
+request and on every push to `main`, on Node 22, and fails when it fails.
 
-Out of scope: changing `factory/checks.sh` or its thresholds, deploy steps,
+Out of scope: changing `factory/checks.sh` or its thresholds, README or AGENTS.md changes, deploy steps,
 Dependabot, linting, and configuring branch protection (done by hand by the
 maintainer).
 
