@@ -172,10 +172,11 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   naming the event and "opens in a new tab". A live event card's matches are open, in two
   groups:
   "Completed" (scored match rows) and "Upcoming" (`upcomingMatches` rows with the
-  predicted score, or "—"). Each match row shows a visible "Alliance builder ›"
-  cue at its right edge (only the chevron at 480px and below) and a visually
-  hidden "Open in alliance builder" for screen readers, and each "Matches"
-  section with at least one row starts with a one-line tap hint. The header's
+  predicted score, or "—"). Each match row shows an accent-coloured
+  "Alliance builder ›" chip at its right edge ("Builder ›" at 480px and below)
+  and a visually hidden "Open in alliance builder" for screen readers, and each
+  "Matches" section with at least one row starts with a one-line tap hint in an
+  accent-tinted callout. The header's
   season picker (`#season-select`, filled from `/api/config`'s `seasons`) saves its
   choice under the localStorage key `ftcScout.season` (next to `ftcScout.team`);
   `teamPath()` adds `?season=` to every team request (not search), and changing it
