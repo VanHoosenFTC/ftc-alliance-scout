@@ -927,113 +927,101 @@ function renderAlliance(a) {
 // Thresholds for the weak-auto and defense notes: "under half".
 const WEAK_AUTO_RATIO = 0.5;
 const DEFENSE_RATIO = 0.5;
+// A defense target scores at least this share of its alliance's teleop.
+const DEFENSE_TARGET_SHARE = 0.65;
 
-// Fixed comparison rules; a note is left out unless every number it quotes exists.
-// Every team value and alliance sum is floored at 0 (contribution); signed differences stay signed.
+// Fixed rules, each note an instruction first; a note is left out unless every number it quotes exists.
+// Every team value and alliance sum is floored at 0 (contribution).
 // Returns the groups Game plan, Autonomous, Teleop and Defense, in that order.
 function strategyNotes(a, other) {
   const [A, B] = a.slots.map((i) => slots[i]);
+  const [O1, O2] = other.slots.map((i) => slots[i]);
   const team = (s) => `team ${esc(s.num)}`;
   const Team = (s) => `Team ${esc(s.num)}`;
-  const all = [...a.slots, ...other.slots].map((i) => slots[i]);
+  const all = [A, B, O1, O2];
   const allHave = (key) => all.every((s) => s.status === "ready" && s[key] != null);
-  const [auto, teleop] = PHASES.slice(1);
+  const tele = (s) => contribution(s.teleopOpr);
 
-  // "Stronger/Weaker/Even in <phase>" against the other alliance.
-  const versus = (p) => {
-    const phase = p.label.toLowerCase();
-    if (!allHave(p.key)) return [];
-    const mine = allianceSum(a, p.key, true).sum, theirs = allianceSum(other, p.key, true).sum;
-    if (fmtNum(mine) === fmtNum(theirs)) return [`Even in ${phase} with ${other.name}: ${quote(mine)} each`];
-    const diff = mine - theirs;
-    return [`${diff > 0 ? "Stronger" : "Weaker"} in ${phase} than ${other.name}: ${quote(mine)} vs ${quote(theirs)} (${diff > 0 ? "+" : "-"}${fmtNum(Math.abs(diff))})`];
+  // Whether `us` should defend: `us` is behind or tied, the target (their higher teleop scorer, the
+  // first on a tie) has at least DEFENSE_TARGET_SHARE of their teleop, and our defender (our lower
+  // teleop scorer, the second on a tie) scores under DEFENSE_RATIO of it. `fails` is the first failed
+  // condition, or null when the rule fires.
+  const defendCall = ([X, Y], [P, Q], ours, theirs, theirAlliance) => {
+    const target = tele(P) >= tele(Q) ? P : Q;
+    const [defender, primary] = tele(X) < tele(Y) ? [X, Y] : [Y, X];
+    const t = tele(target), l = tele(defender), sum = allianceSum(theirAlliance, "teleopOpr", true).sum;
+    const fails = Number(ours) > Number(theirs) ? "a"
+      : !(sum > 0 && t / sum >= DEFENSE_TARGET_SHARE) ? "b"
+      : !(l < DEFENSE_RATIO * t) ? "c"
+      : null;
+    return { fails, target, t, defender, l, primary };
   };
 
-  // Which partner should lead the phase.
-  const lead = (p) => {
-    const phase = p.label.toLowerCase();
-    if (A[p.key] == null || B[p.key] == null) return [];
-    const x = contribution(A[p.key]), y = contribution(B[p.key]);
-    if (x === y) return [`${Team(A)} and ${team(B)} are even in ${phase}: ${phase} OPR ${quote(x)} each`];
-    const [top, next] = x > y ? [[A, x], [B, y]] : [[B, y], [A, x]];
-    return [`${Team(top[0])} should take the ${phase} lead: ${phase} OPR ${quote(top[1])} vs ${quote(next[1])} for ${team(next[0])}`];
-  };
-
-  const plan = [];
+  let mine = null, theirs = null, margin = null;
   if (allHave("opr")) {
     const scores = predictedScores();
-    const [mine, theirs] = a.color === "red" ? [scores.red, scores.blue] : [scores.blue, scores.red];
-    const tie = mine === theirs, ahead = Number(mine) > Number(theirs);
-    let note = tie
-      ? `Even with ${other.name}: predicted ${mine} each`
-      : `${ahead ? "Ahead of" : "Behind"} ${other.name} by ${scores.margin} (predicted ${mine} vs ${theirs})`;
-    if (allHave("autoOpr") && allHave("teleopOpr")) {
-      const diffs = [teleop, auto].map((p) => ({
-        phase: p.label.toLowerCase(),
-        d: shown(allianceSum(a, p.key, true).sum - allianceSum(other, p.key, true).sum),
-      }));
-      const signed = (d) => (fmtNum(Math.abs(d)) === "0.0" ? "0.0" : `${d > 0 ? "+" : "-"}${fmtNum(Math.abs(d))}`);
-      const byPhase = `teleop ${signed(diffs[0].d)}, auto ${signed(diffs[1].d)}`;
-      const sameSign = tie ? [] : diffs.filter((x) => (ahead ? x.d > 0 : x.d < 0));
-      const most = sameSign.find((x) => sameSign.every((y) => y === x || Math.abs(x.d) > Math.abs(y.d)));
-      note += most
-        ? `; most of the ${ahead ? "lead" : "gap"} is in ${most.phase} (${byPhase})`
-        : `; by phase: ${byPhase}`;
-    }
-    plan.push(note);
+    [mine, theirs] = a.color === "red" ? [scores.red, scores.blue] : [scores.blue, scores.red];
+    margin = scores.margin;
+  }
+  const ruleInputs = allHave("opr") && allHave("teleopOpr");
+  const weDefend = ruleInputs ? defendCall([A, B], [O1, O2], mine, theirs, other) : null;
+  const theyDefend = ruleInputs ? defendCall([O1, O2], [A, B], theirs, mine, a) : null;
+  const defending = weDefend && !weDefend.fails ? weDefend : null;
+
+  const plan = [];
+  if (mine != null) {
+    const result = mine === theirs
+      ? `Tied at ${mine}`
+      : `${Number(mine) > Number(theirs) ? "Ahead" : "Behind"} by ${margin} (${mine} vs ${theirs})`;
+    const call = defending
+      ? `${Team(defending.primary)} scores, ${team(defending.defender)} defends ${team(defending.target)} in teleop, after auto`
+      : "both teams score";
+    plan.push(`${result}: ${call}`);
   }
 
-  const autoNotes = [...versus(auto), ...lead(auto)];
+  const autoNotes = [];
   if (A.autoOpr != null && B.autoOpr != null) {
-    const [low, high] = contribution(A.autoOpr) <= contribution(B.autoOpr) ? [A, B] : [B, A];
+    const x = contribution(A.autoOpr), y = contribution(B.autoOpr);
+    const [low, high] = x < y ? [A, B] : [B, A];
     const l = contribution(low.autoOpr), h = contribution(high.autoOpr);
+    autoNotes.push(x === y
+      ? `${Team(A)} and ${team(B)} both run their autos (auto OPR ${quote(x)} each)`
+      : `${Team(high)} runs the main auto (auto OPR ${quote(h)} vs ${quote(l)} for ${team(low)})`);
     if (h > 0 && l < WEAK_AUTO_RATIO * h) {
-      autoNotes.push(`A reliable, simple auto is ${team(low)}'s quickest gain: auto OPR ${quote(l)} vs ${quote(h)} for ${team(high)}`);
+      autoNotes.push(`${Team(low)}: run a simple, reliable auto (auto OPR ${quote(l)} vs ${quote(h)})`);
     }
   }
 
-  const teleopNotes = [...versus(teleop), ...lead(teleop)];
-  if (A.opr != null && B.opr != null && contribution(A.opr) > 0 && contribution(B.opr) > 0) {
-    const total = contribution(A.opr) + contribution(B.opr);
-    const [top, low] = contribution(A.opr) >= contribution(B.opr) ? [A, B] : [B, A];
-    const topShare = pct(contribution(top.opr), total);
-    if (topShare >= 65) {
-      teleopNotes.push(`${Team(top)} carries most of the alliance: ${topShare}% of its npOPR (${fmtNum(top.opr)} of ${fmtNum(total)})`);
+  const teleopNotes = [];
+  if (A.teleopOpr != null && B.teleopOpr != null) {
+    const x = tele(A), y = tele(B);
+    if (defending) {
+      const { primary, defender, target } = defending;
+      teleopNotes.push(`${Team(primary)} is the primary scorer; ${team(defender)} defends ${team(target)} after auto (teleop OPR ${quote(tele(primary))} vs ${quote(tele(defender))})`);
+    } else if (x === y) {
+      teleopNotes.push(`${Team(A)} and ${team(B)} both score (teleop OPR ${quote(x)} each)`);
     } else {
-      teleopNotes.push(`${Team(A)} and ${team(B)} share the load: ${pct(contribution(A.opr), total)}% (${fmtNum(A.opr)}) and ${pct(contribution(B.opr), total)}% (${fmtNum(B.opr)}) of the alliance's npOPR`);
-    }
-  }
-  const autoShare = (s) => {
-    if (s.autoOpr == null || s.teleopOpr == null) return null;
-    const total = contribution(s.autoOpr) + contribution(s.teleopOpr);
-    return total > 0 ? pct(contribution(s.autoOpr), total) : null;
-  };
-  const [sa, sb] = [autoShare(A), autoShare(B)];
-  if (sa != null && sb != null) {
-    if (sa === sb) {
-      teleopNotes.push(`${Team(A)} and ${team(B)} have a similar split: ${sa}% of auto + teleop OPR from auto each`);
-    } else {
-      const [more, less] = sa > sb ? [[A, sa], [B, sb]] : [[B, sb], [A, sa]];
-      teleopNotes.push(`${Team(more[0])} leans more on auto than ${team(less[0])}: ${more[1]}% vs ${less[1]}% of auto + teleop OPR`);
+      const [high, low] = x > y ? [A, B] : [B, A];
+      teleopNotes.push(`${Team(high)} is the primary scorer; ${team(low)} scores in support (teleop OPR ${quote(tele(high))} vs ${quote(tele(low))})`);
     }
   }
 
-  // Defense: the other alliance's top teleop scorer, and whether this alliance's lower teleop scorer should guard it.
   const defense = [];
-  if (allHave("teleopOpr")) {
-    const [O1, O2] = other.slots.map((i) => slots[i]);
-    const theirSum = allianceSum(other, "teleopOpr", true).sum;
-    const target = contribution(O1.teleopOpr) >= contribution(O2.teleopOpr) ? O1 : O2;
-    const t = contribution(target.teleopOpr);
-    if (theirSum > 0 && t > 0) {
-      defense.push(`${other.name}'s top teleop scorer is ${team(target)}: teleop OPR ${fmtNum(t)}, ${pct(t, theirSum)}% of ${other.name}'s teleop ${fmtNum(theirSum)}`);
-      const low = contribution(A.teleopOpr) < contribution(B.teleopOpr) ? A : B;
-      const l = contribution(low.teleopOpr);
-      defense.push(l < DEFENSE_RATIO * t
-        ? `${Team(low)} could play defense on ${team(target)}: its teleop OPR ${quote(l)} is under half of ${fmtNum(t)}, so it gives up about ${l === 0 ? "0" : fmtNum(l)} teleop points`
-        : `Both teams should keep scoring: ${team(low)}'s teleop OPR ${quote(l)} is at least half of ${team(target)}'s ${fmtNum(t)}, so defense would cost more than OPR can show it saves`);
-      defense.push("OPR can't measure defense, so treat this as a rough call; the game manual's defense rules apply.");
+  if (ruleInputs) {
+    const { fails, target, t, defender, l } = weDefend;
+    const reasons = {
+      a: "we're ahead on the prediction",
+      b: `${other.name}'s teleop is spread across both teams`,
+      c: `${team(defender)}'s teleop OPR ${quote(l)} is at least half of ${team(target)}'s ${fmtNum(t)}`,
+    };
+    defense.push(fails
+      ? `Both teams keep scoring: ${reasons[fails]}`
+      : `${Team(defender)}: defend ${team(target)} in teleop, after auto (gives up about ${fmtNum(l)} teleop points to slow a ${fmtNum(t)} teleop scorer)`);
+    if (!theyDefend.fails) {
+      const ourOther = theyDefend.target === A ? B : A;
+      defense.push(`Expect ${team(theyDefend.defender)} to defend ${team(theyDefend.target)} in teleop: ${team(ourOther)} takes more of the scoring and ${team(theyDefend.target)} changes its route when blocked`);
     }
+    defense.push("OPR can't measure defense; play defense only within the game manual's rules.");
   }
 
   return [
