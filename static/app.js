@@ -322,10 +322,32 @@ function eventCard(ev) {
       <div>
         <div class="event-name">${esc(ev.name)}${pills}</div>
         <div class="event-meta">${esc(fmtDates(ev.dateStart, ev.dateEnd))}${where ? " · " + esc(where) : ""}${ev.type ? " · " + esc(ev.type) : ""}</div>
+        ${ev.status !== "upcoming" ? videoLinks(ev) : ""}
       </div>
       ${stats}
       ${details}
     </div>`;
+}
+
+// True for a string that parses as an http(s) URL: the only links an event card renders.
+function isWebUrl(url) {
+  try {
+    return ["http:", "https:"].includes(new URL(url).protocol);
+  } catch {
+    return false;
+  }
+}
+
+// An event's "Watch video" links, numbered when there are several; nothing when it has no usable URL.
+function videoLinks(ev) {
+  const urls = (ev.videos || []).filter((url) => typeof url === "string" && isWebUrl(url));
+  if (!urls.length) return "";
+  const links = urls.map((url, i) => {
+    const label = urls.length > 1 ? `Watch video ${i + 1}` : "Watch video";
+    return `<a class="event-video" href="${esc(url)}" target="_blank" rel="noopener noreferrer"
+      aria-label="${esc(`${label} for ${ev.name ?? ev.code}, opens in a new tab`)}">${label}</a>`;
+  });
+  return `<div class="event-videos">${links.join("")}</div>`;
 }
 
 // Shown under a "Matches" summary when the block has at least one row to tap.

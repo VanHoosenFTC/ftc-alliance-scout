@@ -13,7 +13,10 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   events }` plus the top-level `oprRank`: it makes only the `{season}/teams` and
   `{season}/events?teamNumber=n` calls (at most 6 subrequests), and each event,
   in `dateStart` order, has only its details and `status` (`code, name, type,
-  remote, dateStart, dateEnd, venue, city, stateprov, country, status`).
+  remote, dateStart, dateEnd, venue, city, stateprov, country, videos, status`).
+  `videos` (`eventVideos()` in `summary.js`, also in every `eventSummary`) is the
+  event model's `liveStreamUrl` then its `webcasts`, trimmed, kept only if they
+  parse as http(s) URLs, and de-duplicated; it costs no extra calls or subrequests.
   `/api/team/:n/event/:code` (`teamEvent`) returns one event's `eventSummary`:
   record, rank, npOPR (`opr`, `oprRank`: least squares over the qualification
   alliances from `npQualAlliances` in `summary.js`, each alliance's final score less
@@ -163,7 +166,11 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   builder); auto and teleop keep their labels. The team view shows an inline-SVG
   "npOPR by event" chart with each point's npOPR labelled, then "Live events" (only
   when an event is live), "Upcoming events" and "Past events" (completed only,
-  newest first). A live event card's matches are open, in two groups:
+  newest first). Past and live event cards show one "Watch video" link per
+  `videos` URL in the card header ("Watch video 1", "Watch video 2" when several),
+  re-checked as http(s) in the browser, opening in a new tab, with an `aria-label`
+  naming the event and "opens in a new tab". A live event card's matches are open, in two
+  groups:
   "Completed" (scored match rows) and "Upcoming" (`upcomingMatches` rows with the
   predicted score, or "—"). Each match row shows a visible "Alliance builder ›"
   cue at its right edge (only the chevron at 480px and below) and a visually
