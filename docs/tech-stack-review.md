@@ -232,12 +232,17 @@ and 1,000 writes per day, 1 GB of storage and 25 MiB per value
   anyway because it is stored with `max-age=${ttl}`
   ([src/ftc.js:100](../src/ftc.js#L100)). Live and summary data disappear
   2 minutes into an outage ([wrangler.toml:26](../wrangler.toml#L26)).
-- **Change:** Store each entry with a longer `max-age` (for example TTL plus
-  7 days), keep deciding freshness from `X-Cached-At`/`X-Cache-Ttl` as now
-  ([src/ftc.js:82-84](../src/ftc.js#L82-L84)), and when the upstream call fails with
-  a 429, a 5xx or a network error (502), return the stale entry instead of
-  throwing. Mark the call `cache: "stale"` in the request's log line. A 401 or 404
-  still throws.
+- **Change:** Give each entry a bounded stale window by storing it with
+  `max-age` of its TTL plus that window, and keep deciding freshness from
+  `X-Cached-At`/`X-Cache-Ttl` as now ([src/ftc.js:82-84](../src/ftc.js#L82-L84)).
+  The window depends on the TTL: 30 minutes (`STALE_SHORT`) for entries stored with
+  `CACHE_TTL` (live matches, schedules, event lists and team info), and 7 days
+  (`STALE_FINAL`) for entries stored with `CACHE_TTL_FINAL` (completed events,
+  which no longer change). When the upstream call fails with a 429, a 5xx or a
+  network error (502), return the entry if it is still within its window, instead
+  of throwing. Mark the call `cache: "stale"` in the request's log line. A 401 or
+  404 still throws. Past the window the entry has been evicted, so the call fails
+  exactly as it does today and the page shows the same error.
 - **Alternatives considered:** `stale-if-error` headers (the Cache API ignores
   them on `cache.put`/`cache.match`:
   [Cache API docs](https://developers.cloudflare.com/workers/runtime-apis/cache/));
@@ -247,9 +252,12 @@ and 1,000 writes per day, 1 GB of storage and 25 MiB per value
   were viewed recently in that data center. Cost: no extra subrequests or
   requests; cache storage is free. Observability: `stale` in the logs shows how
   often we rely on it. Maintenance: a few lines in `ftc.js` and their tests.
-  Trade-offs: a live event may show data a few minutes old without saying so (a
-  "showing cached data" notice is a possible follow-up); data centers that never
-  cached the call still fail.
+  Trade-offs: during an outage a live event can show data up to 2 minutes (TTL)
+  plus 30 minutes (window) old, and a completed event data up to 1 day plus
+  7 days old, with no notice in the UI (a "showing cached data" notice is a
+  possible follow-up). For completed events that is harmless; for live events
+  32 minutes is the bound we accept in exchange for not breaking the page. Data
+  centers that never cached the call still fail.
 - **Effort:** S
 - **Risk:** Low. The freshness logic already ignores `max-age`; the main risk is
   serving stale data for a non-transient error, so the status list must stay
@@ -521,9 +529,17 @@ error rate and CPU and wall time percentiles, free
 - Workers Analytics Engine: 100,000 data points written a day free
   ([Analytics Engine pricing](https://developers.cloudflare.com/analytics/analytics-engine/pricing/)).
   Not needed now: the log lines already carry the fields.
-- **Not free:** Workers Logpush needs Workers Paid
+- **Not free:** Workers Logpush (Workers Trace Events to an external
+  destination such as R2) is available on the Workers Paid plan only, so it is out
+  of reach on our plan
   ([Logpush](https://developers.cloudflare.com/workers/observability/logs/logpush/)).
-  Workers Logs covers what Logpush would give us.
+  On Paid it includes 10 million request logs a month, then $0.05 per million
+  ([Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/)),
+  and each event's `logs` and `exceptions` fields share a 16,384-character limit
+  before they are truncated
+  ([Logpush limits](https://developers.cloudflare.com/workers/observability/logs/logpush/#limits)).
+  What Logpush adds over Workers Logs is retention beyond 7 days in storage we
+  control; this review recommends nothing that needs that.
 - A health endpoint and a status line in the admin view: ours to build (O2).
 
 ### O1. Turn on Workers Issues and add saved queries and an alert
@@ -770,11 +786,15 @@ maintainer).
 ### 2. Serve stale cached FTC data when the FTC API fails
 
 When an FTC call's cache entry is stale and the upstream call fails with a 429,
-a 5xx or a network error, return the stale entry instead of the error. Store
-entries long enough to be there (for example TTL plus 7 days) while still
-deciding freshness from `X-Cached-At` and `X-Cache-Ttl`. Log those calls with
-`cache: "stale"`. A 401 or 404 still returns the error. A call still uses at most
-3 subrequests. Tests cover each status.
+a 5xx or a network error, return the stale entry instead of the error, but only
+within a bounded stale window: 30 minutes past `CACHE_TTL` for short-TTL entries
+(live data, event lists, team info) and 7 days past `CACHE_TTL_FINAL` for
+completed events, as named constants in `src/ftc.js`. Entries are stored with
+`max-age` of their TTL plus their window, and freshness is still decided from
+`X-Cached-At` and `X-Cache-Ttl`. Past the window the call fails and the page shows
+the same error as today. Log stale calls with `cache: "stale"`. A 401 or 404
+still returns the error. A call still uses at most 3 subrequests. Tests cover
+each status and both window edges.
 
 Out of scope: retries, a visible "cached data" notice in the front end, KV copies
 of responses, and changing `CACHE_TTL` or `CACHE_TTL_FINAL`.
