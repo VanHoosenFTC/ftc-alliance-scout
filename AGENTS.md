@@ -210,7 +210,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   "Matches" section with at least one row starts with a one-line tap hint in an
   accent-tinted callout. A completed match row whose `watchUrl` passes `isWebUrl`
   is wrapped in a `.match-row` with a "Watch" link (an `aria-hidden` play icon and the
-  text "Watch") beside the row's button, never inside it, so it opens only the video
+  text "Watch") beside the row's button (under its "Builder ›" chip at 480px and
+  below, so the row keeps its height), never inside it, so it opens only the video
   in a new tab, with the `aria-label` "Watch <match name> video, opens in a new tab";
   rows without one, and all upcoming rows, are the plain button. The header's
   season picker (`#season-select`, filled from `/api/config`'s `seasons`) saves its
