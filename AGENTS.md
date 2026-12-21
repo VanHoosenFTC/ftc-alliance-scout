@@ -34,9 +34,41 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `upcomingMatches`, sorted by `matchNumber`, each with `predictedRed`/
   `predictedBlue`: the alliance sums of the teams' npOPRs at that event, or `null`
   unless all four teams have one; every other event has `upcomingMatches: []`.
-  Each event request is its own Worker invocation and costs at most 15
+  Each entry in `matches` has `watchUrl`, a link into the event's YouTube stream at
+  that match, or `null` (`upcomingMatches` entries have no such field). It needs the
+  optional `YOUTUBE_API_KEY` Worker secret (or `.dev.vars` entry); without it the
+  feature is off, no YouTube call is made and every `watchUrl` is `null`. `youtubeId`
+  in `summary.js` takes a video ID (exactly 11 of `[A-Za-z0-9_-]`) from a
+  `youtube.com`, `www.youtube.com` or `m.youtube.com` `/watch?v=<id>` or `/live/<id>`
+  URL, or a `youtu.be/<id>` one; `eventYoutubeIds` collects them from `eventVideos`
+  in order. When the event has an ID and some played match has an `actualStartTime`,
+  `ftcGet.videos(ids)` makes one `videos.list?part=liveStreamingDetails` call for up
+  to 50 IDs. That call shares the client's `MAX_OUTBOUND` counter (it needs 3 left, or
+  it is skipped), is always cached under its URL without `key` (`CACHE_TTL_FINAL` once
+  every returned stream has an `actualEndTime`, else `CACHE_TTL`), is logged in `ftc`
+  as `youtube/v3/videos?part=liveStreamingDetails&id=...`, and never throws: any
+  error, a bad body or a short budget gives `null` links and the route's usual
+  response. `matchInstant` reads an `actualStartTime` with `Z` or an offset as given,
+  and a zone-less one (what the FTC API sends) as wall-clock time in the event's IANA
+  `timezone`, through `Intl` (no timezone, an invalid one or a bad time: no link).
+  `watchUrl` picks the first video, in `eventVideos` order, whose span (its
+  `actualStartTime` to its `actualEndTime`, or to now while still live) holds the
+  match start, and links `https://www.youtube.com/watch?v=<id>&t=<s>s` with
+  `s = max(0, floor((match − stream start) / 1000) − WATCH_LEAD_IN)`; `WATCH_LEAD_IN`
+  is 10 seconds. The key never appears in responses, logs, cache keys or the front end.
+  YouTube quota: `videos.list` costs 1 unit of the free 10,000 a day, and the Cache API
+  allows at most one miss per event per `CACHE_TTL` (120 s) per Cloudflare location
+  while a stream is live (30 an hour), and one per day once it has ended. On a busy
+  Saturday with 25 events live for 8 hours of play, each viewed at least every 2
+  minutes from one location, that is 25 × 30 × 8 = 6,000 units, plus at most one per
+  completed event viewed that day (a few hundred): inside the quota. Visitors spread
+  over several Cloudflare locations multiply it, so 2 locations watching every
+  live event all day would pass 10,000; then YouTube answers 403 and links are `null`
+  until the quota resets.
+  Each event request is its own Worker invocation and costs at most 18
   subrequests on a cold cache: 3 for the events call, plus 9 for a completed
-  event (matches, rankings, scores) or 12 for a live one (plus the schedule call).
+  event (matches, rankings, scores) or 12 for a live one (plus the schedule call),
+  plus at most 3 for the YouTube call.
   `/api/config` returns `{ season, seasons, configured }`: `seasons` is
   `SUPPORTED_SEASONS` (`[2026, 2025, 2024]`, defined in `src/ftc.js`) plus
   `FTC_SEASON` if it is missing, newest first. Every `/api/*` route returns 400
@@ -176,7 +208,11 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   "Alliance builder ›" chip at its right edge ("Builder ›" at 480px and below)
   and a visually hidden "Open in alliance builder" for screen readers, and each
   "Matches" section with at least one row starts with a one-line tap hint in an
-  accent-tinted callout. The header's
+  accent-tinted callout. A completed match row whose `watchUrl` passes `isWebUrl`
+  is wrapped in a `.match-row` with a "Watch" link (an `aria-hidden` play icon and the
+  text "Watch") beside the row's button, never inside it, so it opens only the video
+  in a new tab, with the `aria-label` "Watch <match name> video, opens in a new tab";
+  rows without one, and all upcoming rows, are the plain button. The header's
   season picker (`#season-select`, filled from `/api/config`'s `seasons`) saves its
   choice under the localStorage key `ftcScout.season` (next to `ftcScout.team`);
   `teamPath()` adds `?season=` to every team request (not search), and changing it
@@ -233,7 +269,9 @@ npm ci
 ```
 
 The app needs FTC API credentials in `.dev.vars` (`FTC_API_USERNAME`,
-`FTC_API_TOKEN`; see `.dev.vars.example`), the one local credentials file.
+`FTC_API_TOKEN`; see `.dev.vars.example`), the one local credentials file. It can
+also hold `ADMIN_PATH` and `YOUTUBE_API_KEY` (a YouTube Data API key for the
+per-match Watch links, off when empty).
 `.dev.vars` is gitignored; when deployed, the Worker reads them from Worker
 secrets. `factory/bin/job` copies the main checkout's `.dev.vars` into each new
 factory worktree, or, if there is none, writes the two FTC keys from a legacy
