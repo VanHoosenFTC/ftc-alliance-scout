@@ -357,7 +357,7 @@ function matchRow(m, code, index) {
   const teams = (list) => (list && list.length ? list.map(esc).join(", ") : "—");
   const red = esc(m.redScore), blue = esc(m.blueScore);
   const result = { W: "win", L: "loss", T: "tie" }[m.result] || "";
-  return `
+  const row = `
     <button type="button" class="match ${m.alliance === "blue" ? "blue" : "red"}" data-code="${esc(code)}" data-match="${index}" title="Open in alliance builder">
       <span class="match-name">${esc(m.name)} <span class="muted">${esc(m.level)}</span></span>
       <span class="match-teams">
@@ -369,6 +369,13 @@ function matchRow(m, code, index) {
       <span class="match-open" aria-hidden="true"><span class="match-open-label">Alliance builder</span><span class="match-open-short">Builder</span> <span class="match-chevron">›</span></span>
       <span class="visually-hidden">Open in alliance builder</span>
     </button>`;
+  if (!isWebUrl(m.watchUrl)) return row;
+  // The Watch link sits next to the button, never inside it, so it opens only the video
+  return `
+    <div class="match-row">${row}
+      <a class="match-watch" href="${esc(m.watchUrl)}" target="_blank" rel="noopener noreferrer"
+        aria-label="${esc(`Watch ${m.name} video, opens in a new tab`)}"><svg class="match-watch-icon" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></svg>Watch</a>
+    </div>`;
 }
 
 // An unplayed match: the predicted score (alliance npOPR sums) in place of the score, and no result.
