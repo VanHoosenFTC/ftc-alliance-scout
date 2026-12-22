@@ -41,12 +41,19 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   TOA links need the optional `TOA_API_KEY` Worker secret (or `.dev.vars` entry);
   without it there is no TOA call. When the event has a played match, `eventSummary`
   calls `ftcGet.toaMatches(season, code, { final })` once, which returns trimmed
-  items or `null` and never throws. Its mapping step finds the TOA event whose
+  items or `null` and never throws. After the key check it reads `toa:<season>` (the
+  cron's TOA event map, below) once from `TEAM_LIST`. When that value has an `events`
+  object: a code in it with a key matching `^[A-Za-z0-9-]{1,40}$` goes straight to the
+  matches step (no mapping step, no Cache API call or subrequest for it); a code not in
+  it, or with a bad key, means no TOA for the event and no further call. Only when the
+  binding is missing, the read fails, or the value is `null` or has no `events` object
+  does the mapping step run, as the fallback. The mapping step finds the TOA event whose
   `season_key` is `toaSeasonKey(season)` (the last two digits of the season and of the
   next year: 2026 → `"2627"`) and whose `first_event_code`, uppercased, is the FTC code
   uppercased (divisions included: USMISECMPWF → `2627-FIM-SECMP2`), in TOA's full
   season list (`GET /event?season_key=`, about 1.1 MB); no match, several, or an
-  `event_key` outside `^[A-Za-z0-9-]{1,40}$` means no TOA for the event. Only
+  `event_key` outside `^[A-Za-z0-9-]{1,40}$` means no TOA for the event (the same
+  `toaEventMap(events, season)` in `ftc.js` builds the cron's map). Only
   `{ key }` is cached, under
   `https://ftc-alliance-scout.invalid/toa/event?season=<season>&code=<CODE>`, for
   `CACHE_TTL_FINAL` when found, and when not found for `CACHE_TTL_FINAL` on a
@@ -187,9 +194,11 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   locations. Past that, YouTube answers 403 `quotaExceeded` and only videos already
   in KV keep their links until the quota resets.
   KV writes a day: at most 2 per video seen live, so for example 25 events × up to 3
-  started videos × 2 = 150, plus the walks' roughly 300, inside the free 1,000.
+  started videos × 2 = 150, plus the walks' roughly 300, plus at most 4 per season for
+  the TOA event map (12 by default), inside the free 1,000.
   Each event request is its own Worker invocation and costs at most
-  39 subrequests on a cold cache: 3 for the events call, plus 9 for a completed
+  39 subrequests on a cold cache (the worst case, with the TOA mapping step as the
+  fallback; a `toa:<season>` map hit skips that step's 3): 3 for the events call, plus 9 for a completed
   event (matches, rankings, scores) or 12 for a live one (plus the schedule call),
   plus at most 6 for the two TOA calls, plus at most 15 for stream-link resolution (5 per resolution, the Michigan
   candidate included; a page's body is part of a hop already counted) and at most 3
@@ -212,7 +221,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   it didn't use, below 3 left it only fetches, at 0 it throws a 503 `ApiError`, and
   `ftcGet.remaining()` returns what is left), `summary.js` holds the
   analytics and summaries, `teams.js` the team-list walk and search, `opr.js`
-  the OPR walk and the season rank lookup, and `admin.js` the hidden admin view.
+  the OPR walk and the season rank lookup, `toa.js` the TOA event map step, and `admin.js`
+  the hidden admin view.
   `index.js` writes one JSON log line per `/api/*` request (route, team, event,
   status, time and each FTC call; `event` is the validated code on the event route
   and `null` otherwise), plus a `console.warn` for each 429 that names its upstream
@@ -221,10 +231,12 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   one, else `"FTC API rate limited (429)"`), one
   `{"msg":"YouTube quota exceeded (403)",route,path}` for each YouTube 403 whose body
   lists the reason `quotaExceeded` (its `ftc` entry gets `reason: "quotaExceeded"`),
-  and two per
+  and three per
   scheduled run (`task: "team-list"`, then `task: "opr-rank"` with `season`,
-  `status`, `events`, `eventsLeft`, `teams`, `error` and `ms`); it never logs
-  credentials.
+  `status`, `events`, `eventsLeft`, `teams`, `error` and `ms`, then `task: "toa-map"`
+  with `season`, `status` (`off`, `idle`, `no-budget`, `done` or `error`), `events`,
+  `error` (the TOA HTTP status of a failed call, else `null`) and `ms`); it never logs
+  credentials or the TOA key.
   The admin view (`src/admin.js`, `adminPage(env)`) is a read-only HTML page of both
   walks' progress at `/api/<ADMIN_PATH>`, where `ADMIN_PATH` is an optional Worker
   secret (or `.dev.vars` entry). It is disabled when the secret is unset or empty.
@@ -287,7 +299,19 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `teams:<season>` on its final run, and the OPR walk key. `runScheduled` gives the
   shared client a `calls` array; each walk counts only its own entries, and
   `subrequests` (`MAX_OUTBOUND - api.remaining()`) is cumulative for the invocation.
-  No call paths or error text are stored. `/api/team/:n/summary` adds a top-level `oprRank`
+  No call paths or error text are stored.
+  The TOA event map (`toa.js`, `refreshToaMap`) runs last on the same cron and client, after
+  the OPR walk, so it only gets whatever budget the walks leave (it needs 1). With no
+  `TOA_API_KEY` it does nothing (no KV read). Otherwise it reads `toa:<season>` for each of
+  `config(env).seasons`, newest first, and refreshes the first that is missing, malformed (no
+  numeric `updatedAt`) or `TOA_MAP_REFRESH` (6 hours) old: one uncached
+  `GET /event?season_key=` (`ftcGet.toaEventMap(season)`, 1 subrequest, logged as
+  `toa:event?season_key=<key>`), then one write of `toa:<season>` as `{ season, updatedAt,
+  events: { CODE: eventKey, ... } }` (built by `toaEventMap`; nothing else from TOA's list is
+  stored). Nothing due, no budget left or a TOA failure writes nothing, so the old map stays
+  and a later run retries; a run refreshes at most one season. A new TOA event gets its link
+  after the next refresh.
+  `/api/team/:n/summary` adds a top-level `oprRank`
   (`{ rank, of, topPercent, bestOpr, event }`, ties sharing a rank, `topPercent`
   rounded up and at least 1) from one KV read in `seasonOprRank`, or `null` when the
   key, the team or the binding is missing or the read fails; it never changes the
@@ -303,7 +327,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   single-page-app fallback; only `/api/*` (and `/__scheduled`, so
   `--test-scheduled` can reach the cron handler) runs the Worker first. `[vars]` holds
   `FTC_SEASON`, `CACHE_TTL` and `CACHE_TTL_FINAL`; `[[kv_namespaces]]` binds the
-  `TEAM_LIST` namespace; `[triggers] crons` runs the team-list walk, then the OPR walk, every 10 minutes;
+  `TEAM_LIST` namespace; `[triggers] crons` runs the team-list walk, then the OPR walk, then the TOA
+  event map step (`toa-map`), every 10 minutes;
   `[observability]` enables Workers Logs. `[previews.vars]` and
   `[[previews.kv_namespaces]]` configure Workers Previews (one per branch): the same
   vars, and `TEAM_LIST` bound to the separate `PREVIEW_TEAM_LIST` namespace, which
@@ -447,7 +472,7 @@ To run the tests on their own: `npm test`.
   Dev tools go in `devDependencies`.
 - Stay within the Workers free plan: Workers KV is allowed within its free-plan
   limits (the `TEAM_LIST` namespace, which holds the team list, the OPR walk's
-  `opr:` keys and the YouTube stream records under `yt:` keys), but no paid bindings (Durable Objects, Queues,
+  `opr:` keys, the TOA event maps under `toa:` keys and the YouTube stream records under `yt:` keys), but no paid bindings (Durable Objects, Queues,
   D1, R2 and the like). Every invocation, request or scheduled run, makes at most 50
   subrequests, and every Cache API `match`/`put` counts as one alongside each
   `fetch` (`MAX_OUTBOUND`, enforced by the client in `src/ftc.js`;
