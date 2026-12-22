@@ -59,20 +59,35 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `stream:<url>` (`cache`, the last hop's `status`, `ms`). Nothing else from the
   redirector reaches a response, and `videos` still holds the original URLs. The direct
   and resolved IDs, in `eventVideos` order without duplicates, then go to
-  `ftcGet.videos(ids)`, which makes one `videos.list?part=liveStreamingDetails` call for up
-  to 50 IDs. That call shares the client's `MAX_OUTBOUND` counter (it needs 3 left, or
-  it is skipped), is always cached under its URL without `key` (`CACHE_TTL_FINAL` once
-  every returned stream has an `actualEndTime`, else `CACHE_TTL`), is logged in `ftc`
-  as `youtube/v3/videos?part=liveStreamingDetails&id=...`, and never throws: any
-  error, a bad body or a short budget gives `null` links and the route's usual
-  response. `matchInstant` reads an `actualStartTime` with `Z` or an offset as given,
+  `ftcGet.videos(ids)`, which makes one
+  `videos.list?part=liveStreamingDetails,contentDetails` call for up to 50 IDs. That
+  call shares the client's `MAX_OUTBOUND` counter (it needs 3 left, or it is skipped),
+  is always cached under its URL without `key` (`CACHE_TTL_FINAL` once every returned
+  stream has an `actualEndTime`, else `CACHE_TTL`), is logged in `ftc` as
+  `youtube/v3/videos?part=liveStreamingDetails%2CcontentDetails&id=...`, and never
+  throws: any error, a bad body or a short budget gives `null` links and the route's
+  usual response. `matchInstant` reads an `actualStartTime` with `Z` or an offset as given,
   and a zone-less one (what the FTC API sends) as wall-clock time in the event's IANA
   `timezone`, through `Intl` (no timezone, an invalid one or a bad time: no link).
   `watchUrl` picks the first video, in `eventVideos` order, whose span (its
   `actualStartTime` to its `actualEndTime`, or to now while still live) holds the
   match start, and links `https://www.youtube.com/watch?v=<id>&t=<s>s` with
-  `s = max(0, floor((match − stream start) / 1000) − WATCH_LEAD_IN)`; `WATCH_LEAD_IN`
-  is 10 seconds. The key never appears in responses, logs, cache keys or the front end.
+  `raw = floor((match − reference) / 1000)` and `s = max(0, raw − WATCH_LEAD_IN)`;
+  `WATCH_LEAD_IN` is 10 seconds. The reference point is `actualStartTime`, except when
+  YouTube left part of the livestream out of the recording: when the stream has an
+  `actualEndTime`, its `contentDetails.duration` (parsed by `parseDuration`, a strict
+  ISO 8601 `P[nD][T[nH][nM][nS]]`) is more than 0 seconds, and the live time minus
+  that duration is more than `RECORDING_GAP_THRESHOLD` (60 seconds, in `summary.js`),
+  offsets count back from `actualEndTime − duration`. Then a match with `raw < 0` or
+  `raw` above the duration falls outside the recording and gets `null`, and
+  `eventSummary` writes one log line per such video per request:
+  `{"msg":"YouTube recording gap","event":<code>,"video":<id>,"gapSeconds":<live
+  seconds − duration, rounded>}`. A still-live stream, a missing, malformed or zero
+  duration, or a gap at or below the threshold keeps `actualStartTime`. Known limit:
+  counting from the end assumes the gap fell before the matches, so when it falls in
+  the middle of them, the matches before it land too early; only a per-video manual
+  offset (not built) would fix that. The key never appears in responses, logs, cache
+  keys or the front end.
   YouTube quota: `videos.list` costs 1 unit of the free 10,000 a day, and the Cache API
   allows at most one miss per event per `CACHE_TTL` (120 s) per Cloudflare location
   while a stream is live (30 an hour), and one per day once it has ended. On a busy
