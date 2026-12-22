@@ -1119,7 +1119,7 @@ describe("event route watch links", () => {
     const e = JSON.parse((await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }))).body);
     expect(e.matches[0].watchUrl).toBe(`https://www.youtube.com/watch?v=${ID}&t=320s`);
     expect([fetch.mock.calls.length, match.mock.calls.length, put.mock.calls.length]).toEqual([5, 5, 5]);
-    expect(caches.default.puts.at(-1)[1].headers.get("X-Cache-Ttl")).toBe("120");
+    expect(caches.default.puts.at(-1)[1].headers.get("X-Cache-Ttl")).toBe("900"); // LIVE_RECHECK
   });
 
   it("a redirecting stream link gives a watchUrl from the redirected ID, within 33 subrequests", async () => {
@@ -1218,6 +1218,97 @@ describe("event route watch links", () => {
       expect(status).toBe(200);
       expect(JSON.parse(body).matches.map((m) => m.watchUrl)).toEqual([null, null, null, null, null]);
       expect(fetch.mock.calls.filter(([url]) => String(url).includes("fimav.us"))).toEqual([]);
+    });
+  });
+
+  describe("stream records in KV", () => {
+    const QUOTA = JSON.stringify({ error: { errors: [{ reason: "quotaExceeded" }] } });
+    const LINK = `https://www.youtube.com/watch?v=${ID}&t=320s`;
+    const warnings = () => console.warn.mock.calls.map(([arg]) => JSON.parse(arg));
+
+    it("a quotaExceeded 403 warns once, returns 200, and only a video already in KV keeps its link", async () => {
+      serve(() => new Response(QUOTA, { status: 403 }));
+      const { status, body } = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY, TEAM_LIST: new FakeKV() }));
+      expect(status).toBe(200);
+      expect(JSON.parse(body).matches[0].watchUrl).toBeNull();
+      expect(warnings()).toEqual([{ msg: "YouTube quota exceeded (403)", route: "/api/team/:n/event/:code",
+        path: `youtube/v3/videos?part=snippet%2CliveStreamingDetails%2CcontentDetails&id=${ID}` }]);
+      expect(logLines()[0].ftc.find((c) => c.path.startsWith("youtube/"))).toMatchObject({ status: 403,
+        reason: "quotaExceeded" });
+      console.warn.mockClear();
+      const kv = new FakeKV({ [`yt:${ID}`]: JSON.stringify({ start: "2026-11-01T14:00:00Z", end: null, title: null,
+        duration: null }) });
+      const known = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY, TEAM_LIST: kv }));
+      expect(known.status).toBe(200);
+      expect(JSON.parse(known.body).matches[0].watchUrl).toBe(LINK);
+      expect(warnings().map((w) => w.msg)).toEqual(["YouTube quota exceeded (403)"]);
+      expect(kv.writes).toEqual([]);
+    });
+
+    it("a 403 with another reason writes no quota warning", async () => {
+      serve(() => new Response(JSON.stringify({ error: { errors: [{ reason: "forbidden" }] } }), { status: 403 }));
+      const { status } = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY, TEAM_LIST: new FakeKV() }));
+      expect(status).toBe(200);
+      expect(console.warn).not.toHaveBeenCalled();
+    });
+
+    it("an ended video in KV links its matches with no YouTube call", async () => {
+      const fetch = serve(() => { throw new Error("no YouTube call expected"); });
+      const kv = new FakeKV({ [`yt:${ID}`]: JSON.stringify({ start: "2026-11-01T14:00:00Z", end: "2026-11-01T22:00:00Z",
+        title: null, duration: null }) });
+      const { body } = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY, TEAM_LIST: kv }));
+      expect(JSON.parse(body).matches[0].watchUrl).toBe(LINK);
+      expect(ytCalls(fetch)).toEqual([]);
+    });
+
+    it("a first-seen stream is written to TEAM_LIST under yt:<id>", async () => {
+      serve(() => Response.json(stream("2026-11-01T14:00:00Z")));
+      const kv = new FakeKV();
+      await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY, TEAM_LIST: kv }));
+      expect(kv.writes).toEqual([["put", `yt:${ID}`, JSON.stringify({ start: "2026-11-01T14:00:00Z",
+        end: "2026-11-01T22:00:00Z", title: null, duration: null })]]);
+    });
+
+    it("a TEAM_LIST whose get throws, or no TEAM_LIST, still gives links from the YouTube call", async () => {
+      for (const overrides of [{ TEAM_LIST: { get: async () => { throw new Error("KV down"); } } }, {}]) {
+        caches.default.store.clear();
+        serve(() => Response.json(stream("2026-11-01T14:00:00Z")));
+        const { status, body } = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY, ...overrides }));
+        expect(status).toBe(200);
+        expect(JSON.parse(body).matches[0].watchUrl).toBe(LINK);
+      }
+    });
+
+    it("a 429 warning names its upstream: YouTube, a stream link or the FTC API", async () => {
+      serve(() => new Response("", { status: 429 }), fakeApi({ events: [EVENT_YT], matches: TIMED,
+        rankingsError: new ApiError(429, "slow down") }));
+      await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));
+      const LINK_429 = "https://r0.example/live";
+      const ftc = serveUpstream(fakeApi({ events: [{ ...EVENT_YT, liveStreamUrl: LINK_429 }], matches: TIMED }));
+      vi.stubGlobal("fetch", vi.fn(async (url, init) => (String(url) === LINK_429 ? new Response("", { status: 429 })
+        : ftc(url, init))));
+      caches.default.store.clear();
+      await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));
+      expect(warnings().map(({ msg, path }) => [msg, path.split("?")[0]])).toEqual([
+        ["FTC API rate limited (429)", "2026/rankings/USMIQ1"],
+        ["YouTube API rate limited (429)", "youtube/v3/videos"],
+        ["Stream link rate limited (429)", `stream:${LINK_429}`],
+      ]);
+    });
+
+    it("the key appears in no KV key or value, cache key or logged line", async () => {
+      serve(() => Response.json(stream("2026-11-01T14:00:00Z", null)));
+      const kv = new FakeKV();
+      await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY, TEAM_LIST: kv }));
+      serve(() => new Response(QUOTA, { status: 403 }));
+      caches.default.store.clear();
+      await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY, TEAM_LIST: kv }));
+      expect(kv.writes).toHaveLength(1);
+      expect(console.warn).toHaveBeenCalledTimes(1);
+      const logged = [...console.log.mock.calls, ...console.warn.mock.calls].flat();
+      for (const text of [...kv.writes.flat(), ...caches.default.puts.map(([req]) => req.url), ...logged]) {
+        expect(text).not.toContain(KEY);
+      }
     });
   });
 

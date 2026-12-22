@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  API_BASE, ApiError, MAX_OUTBOUND, STREAM_MAX_HOPS, STREAM_PAGE_MAX_BYTES, STREAM_PAGE_MAX_IDS, STREAM_TIMEOUT_MS,
+  API_BASE, ApiError, LIVE_RECHECK, MAX_OUTBOUND, STREAM_MAX_HOPS, STREAM_PAGE_MAX_BYTES, STREAM_PAGE_MAX_IDS, STREAM_TIMEOUT_MS,
   SUPPORTED_SEASONS, YOUTUBE_MAX_IDS, YOUTUBE_VIDEOS, buildUrl, config, createClient, pageYoutubeIds,
 } from "../src/ftc.js";
-import { FIMAV_CMP_PAGE, FIMAV_WF_PAGE } from "./fixtures.js";
+import { FIMAV_CMP_PAGE, FIMAV_WF_PAGE, FakeKV } from "./fixtures.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
 
@@ -434,13 +434,16 @@ describe("YouTube videos call", () => {
     }
   });
 
-  it("a still-live stream, or no items at all, is cached for CACHE_TTL", async () => {
-    respond(Response.json({ items: [ENDED, LIVE] }), Response.json({}));
+  it("a still-live stream is cached for LIVE_RECHECK; unstarted streams, or no items at all, for CACHE_TTL", async () => {
+    const UNSTARTED = { id: "notYetLive1", liveStreamingDetails: { scheduledStartTime: "2026-11-01T13:00:00Z" } };
+    respond(Response.json({ items: [ENDED, LIVE] }), Response.json({}), Response.json({ items: [UNSTARTED] }));
     const client = createClient(YT);
     expect(await client.videos([ENDED.id, LIVE.id])).toEqual([ENDED, LIVE]);
-    expect(ttlOf(0)).toBe("120");
+    expect(ttlOf(0)).toBe(String(LIVE_RECHECK));
     expect(await client.videos(["nothing1234"])).toEqual([]);
     expect(ttlOf(1)).toBe("120");
+    expect(await client.videos([UNSTARTED.id])).toEqual([UNSTARTED]);
+    expect(ttlOf(2)).toBe("120");
   });
 
   for (const [label, failure] of [
@@ -474,6 +477,187 @@ describe("YouTube videos call", () => {
   it("works without FTC credentials", async () => {
     respond(Response.json({ items: [LIVE] }));
     expect(await createClient({ YOUTUBE_API_KEY: KEY }).videos([LIVE.id])).toEqual([LIVE]);
+  });
+});
+
+describe("YouTube stream records in KV", () => {
+  const KEY = "SECRET_YT_KEY";
+  const A = "aaaaaaaaaaa";
+  const B = "bbbbbbbbbbb";
+  const C = "ccccccccccc";
+  const START = "2026-11-01T13:00:00Z";
+  const END = "2026-11-01T22:00:00Z";
+  const live = (id, extra = {}) => ({ id, snippet: { title: `Stream ${id}` }, contentDetails: { duration: "P0D" },
+    liveStreamingDetails: { actualStartTime: START, ...extra } });
+  const ended = (id) => live(id, { actualEndTime: END });
+  const record = (r) => JSON.stringify({ start: START, end: null, title: null, duration: null, ...r });
+  const yt = (kv, extra = {}) => ({ YOUTUBE_API_KEY: KEY, TEAM_LIST: kv, ...extra });
+  const puts = (kv) => kv.writes.filter(([op]) => op === "put");
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("LIVE_RECHECK is 15 minutes", () => {
+    expect(LIVE_RECHECK).toBe(900);
+  });
+
+  it("a final record gives its item with no Cache API call, no YouTube call and no budget", async () => {
+    const fetch = respond();
+    const match = vi.spyOn(caches.default, "match");
+    const kv = new FakeKV({ [`yt:${A}`]: record({ end: END, title: "Day 1", duration: "PT9H" }) });
+    const calls = [];
+    const client = createClient(yt(kv), undefined, calls);
+    expect(await client.videos([A])).toEqual([{ id: A, snippet: { title: "Day 1" }, contentDetails: { duration: "PT9H" },
+      liveStreamingDetails: { actualStartTime: START, actualEndTime: END } }]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(match).not.toHaveBeenCalled();
+    expect(caches.default.puts).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(kv.writes).toEqual([]);
+    expect(client.remaining()).toBe(MAX_OUTBOUND);
+  });
+
+  it("a rebuilt item leaves out null title and duration", async () => {
+    respond();
+    const kv = new FakeKV({ [`yt:${A}`]: record({ end: END }) });
+    expect(await createClient(yt(kv)).videos([A]))
+      .toEqual([{ id: A, liveStreamingDetails: { actualStartTime: START, actualEndTime: END } }]);
+  });
+
+  it("a live video is written once at first sight, not on a re-check, once more at its end, then never fetched",
+    async () => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+      const fetch = respond(Response.json({ items: [live(A)] }), Response.json({ items: [live(A, { title: "x" })] }),
+        Response.json({ items: [ended(A)] }));
+      const kv = new FakeKV();
+      expect(await createClient(yt(kv)).videos([A])).toEqual([live(A)]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(puts(kv)).toEqual([["put", `yt:${A}`, JSON.stringify({ start: START, end: null, title: `Stream ${A}`,
+        duration: "P0D" })]]);
+      // the per-location cache entry has expired: one fetch, nothing written
+      now.mockReturnValue(1_000_000 + LIVE_RECHECK * 1000);
+      await createClient(yt(kv)).videos([A]);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(puts(kv)).toHaveLength(1);
+      // the stream has ended: one more write with its end
+      now.mockReturnValue(1_000_000 + 2 * LIVE_RECHECK * 1000);
+      expect(await createClient(yt(kv)).videos([A])).toEqual([ended(A)]);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(puts(kv)).toHaveLength(2);
+      expect(JSON.parse(puts(kv)[1][2])).toEqual({ start: START, end: END, title: `Stream ${A}`, duration: "P0D" });
+      // from now on the record answers, from any location
+      caches.default.store.clear();
+      expect(await createClient(yt(kv)).videos([A])).toEqual([ended(A)]);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(puts(kv)).toHaveLength(2);
+    });
+
+  it("a cache hit of a now-ended batch still writes the end of a record that has none", async () => {
+    respond(Response.json({ items: [ended(A)] }));
+    await createClient(yt(new FakeKV())).videos([A]);
+    const kv = new FakeKV({ [`yt:${A}`]: record({}) });
+    expect(await createClient(yt(kv)).videos([A])).toEqual([ended(A)]);
+    expect(puts(kv).map(([, key, value]) => [key, JSON.parse(value).end])).toEqual([[`yt:${A}`, END]]);
+  });
+
+  it("a batch with a live item is cached for LIVE_RECHECK: no fetch at +899 s, one at +900 s", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(5_000_000);
+    const fetch = respond(Response.json({ items: [live(A)] }), Response.json({ items: [live(A)] }));
+    await createClient(yt(new FakeKV())).videos([A]);
+    expect(caches.default.puts[0][1].headers.get("X-Cache-Ttl")).toBe("900");
+    now.mockReturnValue(5_000_000 + 899_000);
+    await createClient(yt(new FakeKV())).videos([A]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(5_000_000 + 900_000);
+    await createClient(yt(new FakeKV())).videos([A]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("one batched call covers the unknown and live IDs, leaves out the final ones, and keeps ids order", async () => {
+    const fetch = respond(Response.json({ items: [ended(C), live(A)] }));
+    const kv = new FakeKV({ [`yt:${B}`]: record({ end: END }) });
+    const items = await createClient(yt(kv)).videos([A, B, C]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(new URL(fetch.mock.calls[0][0]).searchParams.get("id")).toBe(`${A},${C}`);
+    expect(items.map((item) => item.id)).toEqual([A, B, C]);
+    expect(kv.reads).toEqual([`yt:${A}`, `yt:${B}`, `yt:${C}`]);
+  });
+
+  it("an item with no start time, or not asked for, is never written", async () => {
+    const UNSTARTED = { id: A, liveStreamingDetails: { scheduledStartTime: START } };
+    respond(Response.json({ items: [UNSTARTED, { id: A }, live(C)] }));
+    const kv = new FakeKV();
+    expect(await createClient(yt(kv)).videos([A])).toEqual([{ id: A }]);
+    expect(kv.writes).toEqual([]);
+  });
+
+  it("writes go through ctx.waitUntil, and a failed write is swallowed", async () => {
+    respond(Response.json({ items: [live(A)] }));
+    const kv = new FakeKV();
+    const pending = [];
+    const ctx = { waitUntil: vi.fn((p) => pending.push(p)) };
+    await createClient(yt(kv), ctx).videos([A]);
+    await Promise.all(pending);
+    expect(puts(kv).map(([, key]) => key)).toEqual([`yt:${A}`]);
+    respond(Response.json({ items: [live(B)] }));
+    const broken = { get: async () => null, put: () => { throw new Error("KV down"); } };
+    expect(await createClient(yt(broken)).videos([B])).toEqual([live(B)]);
+  });
+
+  it("a read that throws, a missing binding or an invalid record counts as no record", async () => {
+    const throwing = { get: async () => { throw new Error("KV down"); }, put: vi.fn() };
+    respond(Response.json({ items: [live(A)] }));
+    expect(await createClient(yt(throwing)).videos([A])).toEqual([live(A)]);
+    caches.default.store.clear();
+    respond(Response.json({ items: [live(A)] }));
+    expect(await createClient({ YOUTUBE_API_KEY: KEY }).videos([A])).toEqual([live(A)]);
+    for (const bad of ["\"text\"", JSON.stringify({ start: "not a date", end: END }), JSON.stringify({ end: END })]) {
+      caches.default.store.clear();
+      const fetch = respond(Response.json({ items: [live(A)] }));
+      const kv = new FakeKV({ [`yt:${A}`]: bad });
+      expect(await createClient(yt(kv)).videos([A])).toEqual([live(A)]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(puts(kv)).toHaveLength(1);
+    }
+  });
+
+  it("a failed or skipped call returns the KV items, live ones included", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("boom", { status: 500 })));
+    const kv = new FakeKV({ [`yt:${A}`]: record({}), [`yt:${B}`]: record({ end: END }) });
+    expect((await createClient(yt(kv)).videos([A, B, C])).map((item) => item.id)).toEqual([A, B]);
+    const client = createClient(yt(kv, { FTC_API_USERNAME: "u", FTC_API_TOKEN: "t" }));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({})));
+    for (let i = 0; i < 48; i++) await client(`2026/events/${i}`, undefined, { cache: false });
+    expect((await client.videos([A, C])).map((item) => item.id)).toEqual([A]);
+    expect(client.remaining()).toBe(2);
+  });
+
+  it("a quotaExceeded 403 marks the calls entry; another 403 does not", async () => {
+    const quota = JSON.stringify({ error: { errors: [{ reason: "quotaExceeded" }] } });
+    respond(new Response(quota, { status: 403 }));
+    const calls = [];
+    expect(await createClient(yt(new FakeKV()), undefined, calls).videos([A])).toBeNull();
+    expect(calls).toEqual([{ path: expect.stringMatching(/^youtube\//), cache: "miss", status: 403,
+      reason: "quotaExceeded", ms: expect.any(Number) }]);
+    for (const body of [JSON.stringify({ error: { errors: [{ reason: "forbidden" }] } }), "{}", "<html>"]) {
+      respond(new Response(body, { status: 403 }));
+      const other = [];
+      await createClient(yt(new FakeKV()), undefined, other).videos([A]);
+      expect(other[0]).not.toHaveProperty("reason");
+    }
+  });
+
+  it("the key appears in no KV key or value, cache key or calls entry", async () => {
+    respond(Response.json({ items: [live(A)] }), Response.json({ items: [ended(A)] }));
+    const kv = new FakeKV();
+    const calls = [];
+    await createClient(yt(kv), undefined, calls).videos([A]);
+    caches.default.store.clear();
+    await createClient(yt(kv), undefined, calls).videos([A]);
+    expect(puts(kv)).toHaveLength(2);
+    for (const text of [...kv.writes.flat(), ...kv.store.keys(), ...kv.store.values(),
+      ...caches.default.puts.map(([req]) => req.url), JSON.stringify(calls)]) {
+      expect(text).not.toContain(KEY);
+    }
   });
 });
 

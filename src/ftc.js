@@ -5,6 +5,8 @@ export const API_BASE = "https://ftc-api.firstinspires.org/v2.0";
 export const YOUTUBE_VIDEOS = "https://www.googleapis.com/youtube/v3/videos";
 // Most video IDs one videos.list call accepts
 export const YOUTUBE_MAX_IDS = 50;
+// Seconds between YouTube re-checks of a stream that is still live (the cache TTL of a batch with a live item)
+export const LIVE_RECHECK = 900;
 // Subrequests allowed per invocation (free-plan limit): every upstream fetch and every Cache API
 // call (match, put, delete) counts, and each createClient client enforces it
 export const MAX_OUTBOUND = 50;
@@ -23,6 +25,25 @@ const STREAM_PAGE_HOST = "fimav.us";
 const REDIRECTS = [301, 302, 303, 307, 308];
 const YOUTUBE_HOSTS = ["youtube.com", "www.youtube.com", "m.youtube.com"];
 const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
+
+/** A videos.list item rebuilt from a `yt:<id>` KV record, leaving out its null fields. */
+function recordItem(id, { start, end, title, duration }) {
+  const item = { id, liveStreamingDetails: { actualStartTime: start } };
+  if (end != null) item.liveStreamingDetails.actualEndTime = end;
+  if (title != null) item.snippet = { title };
+  if (duration != null) item.contentDetails = { duration };
+  return item;
+}
+
+/** Whether a YouTube error body lists the quotaExceeded reason. */
+function quotaExceeded(body) {
+  try {
+    const errors = JSON.parse(body)?.error?.errors;
+    return Array.isArray(errors) && errors.some((e) => e?.reason === "quotaExceeded");
+  } catch {
+    return false;
+  }
+}
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -125,33 +146,91 @@ export function createClient(env, ctx, calls) {
   ftcGet.remaining = () => MAX_OUTBOUND - used;
 
   /**
-   * The videos.list items (snippet, liveStreamingDetails, contentDetails) for up to YOUTUBE_MAX_IDS video IDs, or null
-   * with no key, no IDs, fewer than 3 subrequests left or any failure: it never throws. Always cached, under the
-   * URL without the key, for CACHE_TTL_FINAL once every returned stream has ended, else CACHE_TTL. The key never
-   * reaches the cache key or `calls`.
+   * The videos.list items (snippet, liveStreamingDetails, contentDetails) for up to YOUTUBE_MAX_IDS video IDs, in ids
+   * order, or null with no key or no IDs: it never throws. Each ID's `yt:<id>` record in TEAM_LIST is read first; an
+   * ended record is final and rebuilt as an item with no YouTube call. The rest go in one call, cached under the URL
+   * without the key, for CACHE_TTL_FINAL once every returned stream has ended, LIVE_RECHECK while one is live, else
+   * CACHE_TTL. A record is written when a started video is first seen and once more when it ends. When the call
+   * fails or is skipped (fewer than 3 subrequests left), the KV items are returned, or null with none. The key never
+   * reaches KV, the cache key or `calls`.
    */
   ftcGet.videos = async (ids) => {
-    if (!youtubeKey || !ids.length || MAX_OUTBOUND - used < 3) return null;
+    if (!youtubeKey || !ids.length) return null;
+    const wanted = [...new Set(ids.slice(0, YOUTUBE_MAX_IDS))];
+    const kv = env.TEAM_LIST;
+    const records = new Map(); // id → valid KV record
+    await Promise.all(wanted.map(async (id) => {
+      const record = await readVideo(kv, id);
+      if (record) records.set(id, record);
+    }));
+    const items = new Map(); // id → item
+    for (const [id, record] of records) items.set(id, recordItem(id, record));
+    const ordered = () => wanted.filter((id) => items.has(id)).map((id) => items.get(id));
+    const pending = wanted.filter((id) => records.get(id)?.end == null);
+    if (!pending.length) return ordered();
+    const fallback = () => (items.size ? ordered() : null);
+    if (MAX_OUTBOUND - used < 3) return fallback();
     used += 3;
-    const query = new URLSearchParams({
-      part: "snippet,liveStreamingDetails,contentDetails", id: ids.slice(0, YOUTUBE_MAX_IDS).join(","),
-    });
+    const query = new URLSearchParams({ part: "snippet,liveStreamingDetails,contentDetails", id: pending.join(",") });
     const keyUrl = `${YOUTUBE_VIDEOS}?${query}`;
     const entry = { path: keyUrl.slice("https://www.googleapis.com/".length), cache: "miss", status: null, ms: 0 };
     calls?.push(entry);
     const started = Date.now();
-    const ended = (data) => Array.isArray(data?.items) && data.items.length > 0
-      && data.items.every((item) => item?.liveStreamingDetails?.actualEndTime);
+    let data;
     try {
-      const data = await fetchCached(keyUrl, (d) => (ended(d) ? cacheTtlFinal : cacheTtl), entry,
+      data = await fetchCached(keyUrl, videosTtl, entry,
         () => fetchYoutube(`${keyUrl}&key=${encodeURIComponent(youtubeKey)}`, entry));
-      return Array.isArray(data?.items) ? data.items : [];
     } catch {
-      return null; // network error, non-2xx or a bad body: no Watch links, and no error text anywhere
+      return fallback(); // network error, non-2xx or a bad body: no error text anywhere
     } finally {
       entry.ms = Date.now() - started;
     }
+    const writes = [];
+    for (const item of Array.isArray(data?.items) ? data.items : []) {
+      if (!pending.includes(item?.id)) continue;
+      items.set(item.id, item);
+      const live = item.liveStreamingDetails;
+      if (typeof live?.actualStartTime !== "string") continue;
+      const record = records.get(item.id);
+      if (!record || (record.end == null && live.actualEndTime)) writes.push(writeVideo(kv, item));
+    }
+    await Promise.all(writes);
+    return ordered();
   };
+
+  function videosTtl(data) {
+    const items = Array.isArray(data?.items) ? data.items : [];
+    if (items.length && items.every((item) => item?.liveStreamingDetails?.actualEndTime)) return cacheTtlFinal;
+    if (items.some((item) => item?.liveStreamingDetails?.actualStartTime && !item.liveStreamingDetails.actualEndTime)) {
+      return LIVE_RECHECK;
+    }
+    return cacheTtl;
+  }
+
+  /** The `yt:<id>` record, or null when there is none, it isn't valid, or the binding is missing or fails. */
+  async function readVideo(kv, id) {
+    try {
+      const record = await kv.get(`yt:${id}`, "json");
+      if (typeof record?.start !== "string" || Number.isNaN(Date.parse(record.start))) return null;
+      return record;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeVideo(kv, item) {
+    if (!kv) return;
+    const live = item.liveStreamingDetails;
+    const record = {
+      start: live.actualStartTime,
+      end: live.actualEndTime ?? null,
+      title: typeof item.snippet?.title === "string" ? item.snippet.title : null,
+      duration: typeof item.contentDetails?.duration === "string" ? item.contentDetails.duration : null,
+    };
+    const put = (async () => kv.put(`yt:${item.id}`, JSON.stringify(record)))().catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(put);
+    else return put;
+  }
 
   /**
    * The YouTube video IDs of a stream link, as an array: it never throws. [] with no key, a non-http(s) url or
@@ -312,6 +391,7 @@ export function createClient(env, ctx, calls) {
   async function fetchYoutube(url, entry) {
     const resp = await fetch(url, { headers: { Accept: "application/json", "User-Agent": "ftc-alliance-scout" } });
     entry.status = resp.status;
+    if (resp.status === 403 && quotaExceeded(await resp.text())) entry.reason = "quotaExceeded";
     if (!resp.ok) throw new Error(`YouTube API error ${resp.status}`);
     return JSON.parse(await resp.text());
   }
