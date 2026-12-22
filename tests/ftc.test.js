@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  API_BASE, ApiError, MAX_OUTBOUND, STREAM_MAX_HOPS, STREAM_TIMEOUT_MS, SUPPORTED_SEASONS, YOUTUBE_MAX_IDS,
-  YOUTUBE_VIDEOS, buildUrl, config, createClient,
+  API_BASE, ApiError, MAX_OUTBOUND, STREAM_MAX_HOPS, STREAM_PAGE_MAX_BYTES, STREAM_PAGE_MAX_IDS, STREAM_TIMEOUT_MS,
+  SUPPORTED_SEASONS, YOUTUBE_MAX_IDS, YOUTUBE_VIDEOS, buildUrl, config, createClient, pageYoutubeIds,
 } from "../src/ftc.js";
+import { FIMAV_CMP_PAGE, FIMAV_WF_PAGE } from "./fixtures.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
 
@@ -373,7 +374,7 @@ describe("YouTube videos call", () => {
     actualStartTime: "2026-11-01T13:00:00Z", actualEndTime: "2026-11-01T22:00:00Z" } };
   const LIVE = { id: "zyxWVU98765", liveStreamingDetails: { actualStartTime: "2026-11-01T13:00:00Z" } };
   const keyUrl = (ids) =>
-    `${YOUTUBE_VIDEOS}?part=liveStreamingDetails%2CcontentDetails&id=${ids.map(encodeURIComponent).join("%2C")}`;
+    `${YOUTUBE_VIDEOS}?part=snippet%2CliveStreamingDetails%2CcontentDetails&id=${ids.map(encodeURIComponent).join("%2C")}`;
   const ttlOf = (i = 0) => caches.default.puts[i][1].headers.get("X-Cache-Ttl");
 
   afterEach(() => vi.restoreAllMocks());
@@ -391,14 +392,14 @@ describe("YouTube videos call", () => {
     expect(client.remaining()).toBe(MAX_OUTBOUND);
   });
 
-  it("makes one GET with part, the comma-joined IDs and the key, and returns the items", async () => {
+  it("makes one GET with part (snippet included), the comma-joined IDs and the key, and returns the items", async () => {
     const fetch = respond(Response.json({ items: [ENDED, LIVE] }));
     const ids = [ENDED.id, LIVE.id];
     expect(await createClient(YT).videos(ids)).toEqual([ENDED, LIVE]);
     expect(fetch).toHaveBeenCalledTimes(1);
     const url = new URL(fetch.mock.calls[0][0]);
     expect(`${url.origin}${url.pathname}`).toBe(YOUTUBE_VIDEOS);
-    expect(Object.fromEntries(url.searchParams)).toEqual({ part: "liveStreamingDetails,contentDetails", id: ids.join(","),
+    expect(Object.fromEntries(url.searchParams)).toEqual({ part: "snippet,liveStreamingDetails,contentDetails", id: ids.join(","),
       key: KEY });
     expect(fetch.mock.calls[0][1].headers).not.toHaveProperty("Authorization");
   });
@@ -417,7 +418,7 @@ describe("YouTube videos call", () => {
     await client.videos([ENDED.id]);
     expect(caches.default.puts.map(([req]) => req.url)).toEqual([keyUrl([ENDED.id])]);
     expect(ttlOf()).toBe("86400");
-    expect(calls).toEqual([{ path: `youtube/v3/videos?part=liveStreamingDetails%2CcontentDetails&id=${ENDED.id}`,
+    expect(calls).toEqual([{ path: `youtube/v3/videos?part=snippet%2CliveStreamingDetails%2CcontentDetails&id=${ENDED.id}`,
       cache: "miss", status: 200, ms: expect.any(Number) }]);
     expect(client.remaining()).toBe(MAX_OUTBOUND - 3);
     // a second request is a cache hit: no fetch, 1 subrequest
@@ -481,7 +482,7 @@ describe("stream link redirects", () => {
   const FIMAV = "https://fimav.us/live/2026/USMIMIQ2";
   const ID = "JuY3LaTPy1g";
   const redirect = (location, status = 302) => new Response(null, { status, headers: { Location: location } });
-  const streamKey = (url) => `https://ftc-alliance-scout.invalid/stream?url=${encodeURIComponent(url)}`;
+  const streamKey = (url) => `https://ftc-alliance-scout.invalid/streams?url=${encodeURIComponent(url)}`;
   const stored = (i = 0) => caches.default.puts[i];
 
   afterEach(() => vi.restoreAllMocks());
@@ -494,19 +495,19 @@ describe("stream link redirects", () => {
     const fetch = respond(redirect(`https://www.youtube.com/watch?v=${ID}`));
     const calls = [];
     const client = createClient(YT, undefined, calls);
-    expect(await client.resolveStream(FIMAV)).toBe(ID);
+    expect(await client.resolveStream(FIMAV)).toEqual([ID]);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls[0][0]).toBe(FIMAV);
     expect(fetch.mock.calls.some(([url]) => String(url).includes("youtube.com"))).toBe(false);
     expect(calls).toEqual([{ path: `stream:${FIMAV}`, cache: "miss", status: 302, ms: expect.any(Number) }]);
     expect(client.remaining()).toBe(MAX_OUTBOUND - 3); // match, one hop, put
     expect(caches.default.puts.map(([req]) => req.url)).toEqual([streamKey(FIMAV)]);
-    expect(await stored()[1].json()).toEqual({ id: ID });
+    expect(await stored()[1].json()).toEqual({ ids: [ID] });
   });
 
   it("fetches with GET, manual redirects, a timeout signal and no Authorization, key or cookie", async () => {
     const fetch = respond(redirect(`https://youtu.be/${ID}`, 301));
-    expect(await createClient(YT).resolveStream(FIMAV)).toBe(ID);
+    expect(await createClient(YT).resolveStream(FIMAV)).toEqual([ID]);
     const [, init] = fetch.mock.calls[0];
     expect(init).toMatchObject({ method: "GET", redirect: "manual" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
@@ -518,26 +519,26 @@ describe("stream link redirects", () => {
     const fetch = respond(redirect("/next", 307), redirect("https://other.example/x", 308),
       redirect(`https://m.youtube.com/live/${ID}`, 303));
     const client = createClient(YT);
-    expect(await client.resolveStream(FIMAV)).toBe(ID);
+    expect(await client.resolveStream(FIMAV)).toEqual([ID]);
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([FIMAV, "https://fimav.us/next", "https://other.example/x"]);
     expect(client.remaining()).toBe(MAX_OUTBOUND - 5);
   });
 
-  it("a redirect to a non-YouTube page resolves to null, and the null is cached", async () => {
+  it("a redirect to a non-YouTube page resolves to [], and the [] is cached", async () => {
     const fetch = respond(redirect("https://example.com/page"), new Response("<html>a page</html>"));
     const client = createClient(YT);
-    expect(await client.resolveStream(FIMAV)).toBeNull();
+    expect(await client.resolveStream(FIMAV)).toEqual([]);
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(await stored()[1].json()).toEqual({ id: null });
+    expect(await stored()[1].json()).toEqual({ ids: [] });
     expect(client.remaining()).toBe(MAX_OUTBOUND - 4);
   });
 
-  it("too many hops resolves to null after exactly STREAM_MAX_HOPS fetches", async () => {
+  it("too many hops resolves to [] after exactly STREAM_MAX_HOPS fetches", async () => {
     let n = 0;
     const fetch = vi.fn(async () => redirect(`https://hop.example/${++n}`));
     vi.stubGlobal("fetch", fetch);
     const client = createClient(YT);
-    expect(await client.resolveStream(FIMAV)).toBeNull();
+    expect(await client.resolveStream(FIMAV)).toEqual([]);
     expect(fetch).toHaveBeenCalledTimes(STREAM_MAX_HOPS);
     expect(client.remaining()).toBe(MAX_OUTBOUND - STREAM_MAX_HOPS - 2);
   });
@@ -549,25 +550,25 @@ describe("stream link redirects", () => {
     ["a redirect to an unparseable Location", () => redirect("http://[bad")],
     ["a 404", () => new Response("nope", { status: 404 })],
   ]) {
-    it(`${label} resolves to null`, async () => {
+    it(`${label} resolves to []`, async () => {
       const fetch = respond(response());
-      expect(await createClient(YT).resolveStream(FIMAV)).toBeNull();
+      expect(await createClient(YT).resolveStream(FIMAV)).toEqual([]);
       expect(fetch).toHaveBeenCalledTimes(1);
     });
   }
 
-  it("a rejected fetch (timeout or network error) resolves to null without throwing, and the null is cached", async () => {
+  it("a rejected fetch (timeout or network error) resolves to [] without throwing, and the [] is cached", async () => {
     const fetch = vi.fn(async () => { throw new DOMException("timed out", "TimeoutError"); });
     vi.stubGlobal("fetch", fetch);
     const calls = [];
     const client = createClient(YT, undefined, calls);
-    expect(await client.resolveStream(FIMAV)).toBeNull();
+    expect(await client.resolveStream(FIMAV)).toEqual([]);
     expect(calls[0]).toMatchObject({ cache: "miss", status: null });
-    expect(await stored()[1].json()).toEqual({ id: null });
-    // the cached null is not refetched by a fresh client on the same cache
+    expect(await stored()[1].json()).toEqual({ ids: [] });
+    // the cached [] is not refetched by a fresh client on the same cache
     const again = [];
     const second = createClient(YT, undefined, again);
-    expect(await second.resolveStream(FIMAV)).toBeNull();
+    expect(await second.resolveStream(FIMAV)).toEqual([]);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(again[0].cache).toBe("hit");
   });
@@ -578,18 +579,21 @@ describe("stream link redirects", () => {
     const fetch = respond();
     const calls = [];
     const second = createClient(YT, undefined, calls);
-    expect(await second.resolveStream(FIMAV)).toBe(ID);
+    expect(await second.resolveStream(FIMAV)).toEqual([ID]);
     expect(fetch).not.toHaveBeenCalled();
     expect(calls).toEqual([{ path: `stream:${FIMAV}`, cache: "hit", status: null, ms: expect.any(Number) }]);
     expect(second.remaining()).toBe(MAX_OUTBOUND - 1);
   });
 
-  it("a stored entry with a bad ID resolves to null", async () => {
+  it("a stored entry with a bad ID, or in the old { id } shape, resolves to []", async () => {
     await caches.default.put(new Request(streamKey(FIMAV)), Response.json({ id: "<script>" }, {
       headers: { "X-Cache-Ttl": "120", "X-Cached-At": String(Date.now()) } }));
     const fetch = respond();
-    expect(await createClient(YT).resolveStream(FIMAV)).toBeNull();
+    expect(await createClient(YT).resolveStream(FIMAV)).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
+    await caches.default.put(new Request(streamKey(FIMAV)), Response.json({ ids: [ID, "<script>", 42] }, {
+      headers: { "X-Cache-Ttl": "120", "X-Cached-At": String(Date.now()) } }));
+    expect(await createClient(YT).resolveStream(FIMAV)).toEqual([ID]);
   });
 
   it("caches for CACHE_TTL_FINAL with final: true and CACHE_TTL otherwise", async () => {
@@ -607,7 +611,7 @@ describe("stream link redirects", () => {
       const match = vi.spyOn(caches.default, "match");
       const calls = [];
       const client = createClient(YT, undefined, calls);
-      expect(await client.resolveStream(url)).toBeNull();
+      expect(await client.resolveStream(url)).toEqual([]);
       expect(fetch).not.toHaveBeenCalled();
       expect(match).not.toHaveBeenCalled();
       expect(calls).toEqual([]);
@@ -619,26 +623,183 @@ describe("stream link redirects", () => {
     const fetch = respond();
     const match = vi.spyOn(caches.default, "match");
     const client = createClient(ENV);
-    expect(await client.resolveStream(FIMAV)).toBeNull();
+    expect(await client.resolveStream(FIMAV)).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
     expect(match).not.toHaveBeenCalled();
     expect(client.remaining()).toBe(MAX_OUTBOUND);
   });
 
-  it("fewer than STREAM_MAX_HOPS + 2 left: no subrequest and null", async () => {
+  it("fewer than STREAM_MAX_HOPS + 2 left: no subrequest and []", async () => {
     const fetch = vi.fn(async () => Response.json({}));
     vi.stubGlobal("fetch", fetch);
     const client = createClient(YT);
     for (let i = 0; i < 46; i++) await client(`2026/events/${i}`, undefined, { cache: false });
     expect(client.remaining()).toBe(4);
-    expect(await client.resolveStream(FIMAV)).toBeNull();
+    expect(await client.resolveStream(FIMAV)).toEqual([]);
     expect(fetch).toHaveBeenCalledTimes(46);
     expect(client.remaining()).toBe(4);
   });
 
-  it("a failing cache gives null and never throws", async () => {
+  it("a failing cache gives [] and never throws", async () => {
     respond();
     vi.spyOn(caches.default, "match").mockRejectedValue(new Error("cache down"));
-    expect(await createClient(YT).resolveStream(FIMAV)).toBeNull();
+    expect(await createClient(YT).resolveStream(FIMAV)).toEqual([]);
+  });
+});
+
+describe("fimav.us stream pages", () => {
+  const YT = { ...ENV, YOUTUBE_API_KEY: "SECRET_YT_KEY", CACHE_TTL_FINAL: "86400" };
+  const WF = "https://fimav.us/live/2026/USMISECMPWF";
+  const WF_IDS = ["WNXJXhVf5n0", "_T8k0-NZXe8", "KCJcjR78468"];
+  const streamKey = (url) => `https://ftc-alliance-scout.invalid/streams?url=${encodeURIComponent(url)}`;
+  const html = (body, type = "text/html; charset=utf-8") => new Response(body, { headers: { "Content-Type": type } });
+  const ids = (n, prefix = "v") => Array.from({ length: n }, (_, i) => `${prefix}${String(i).padStart(10, "0")}`);
+  /** A 200 response whose body stream records how far it was read and whether it was cancelled. */
+  function trackedPage(chunks) {
+    const seen = { pulled: 0, cancelled: false };
+    const enc = new TextEncoder();
+    const body = new ReadableStream({
+      pull(controller) {
+        if (seen.pulled === chunks.length) return controller.close();
+        controller.enqueue(enc.encode(chunks[seen.pulled++]));
+      },
+      cancel() { seen.cancelled = true; },
+    }, { highWaterMark: 0 });
+    return { resp: new Response(body, { headers: { "Content-Type": "text/html" } }), seen };
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("constants", () => {
+    expect([STREAM_PAGE_MAX_BYTES, STREAM_PAGE_MAX_IDS]).toEqual([200_000, 10]);
+  });
+
+  it("the USMISECMPWF page gives its three IDs in page order, flagged as page-read, and caches them", async () => {
+    const fetch = respond(html(FIMAV_WF_PAGE));
+    const calls = [];
+    const client = createClient(YT, undefined, calls);
+    const result = await client.resolveStream(WF, { final: true });
+    expect(result).toEqual(WF_IDS);
+    expect(result.page).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0];
+    expect(url).toBe(WF);
+    expect(init).toMatchObject({ method: "GET", redirect: "manual" });
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(Object.keys(init.headers)).toEqual(["User-Agent"]);
+    expect(JSON.stringify(fetch.mock.calls)).not.toContain("SECRET_YT_KEY");
+    expect(calls).toEqual([{ path: `stream:${WF}`, cache: "miss", status: 200, ms: expect.any(Number) }]);
+    expect(client.remaining()).toBe(MAX_OUTBOUND - 3); // match, one hop, put: reading the body is free
+    const [req, stored] = caches.default.puts[0];
+    expect(req.url).toBe(streamKey(WF));
+    expect(stored.headers.get("X-Cache-Ttl")).toBe("86400");
+    expect(await stored.json()).toEqual({ ids: WF_IDS, page: true });
+  });
+
+  it("a cache hit returns the stored page IDs, still flagged, with no fetch", async () => {
+    respond(html(FIMAV_WF_PAGE));
+    await createClient(YT).resolveStream(WF);
+    const fetch = respond();
+    const calls = [];
+    const second = createClient(YT, undefined, calls);
+    const result = await second.resolveStream(WF);
+    expect(result).toEqual(WF_IDS);
+    expect(result.page).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(calls).toEqual([{ path: `stream:${WF}`, cache: "hit", status: null, ms: expect.any(Number) }]);
+    expect(second.remaining()).toBe(MAX_OUTBOUND - 1);
+  });
+
+  it("a redirect to YouTube is not flagged as page-read", async () => {
+    respond(new Response(null, { status: 302, headers: { Location: "https://youtu.be/JuY3LaTPy1g" } }));
+    const result = await createClient(YT).resolveStream("https://fimav.us/live/2026/USMIMIQ2");
+    expect(result).toEqual(["JuY3LaTPy1g"]);
+    expect(result.page).toBeUndefined();
+  });
+
+  it("a page with no YouTube links gives [] and caches exactly {\"ids\":[]}", async () => {
+    respond(html("<html><body><h1>No streams yet</h1><a href=\"https://twitch.tv/x\">x</a></body></html>"));
+    expect(await createClient(YT).resolveStream(WF)).toEqual([]);
+    expect(caches.default.puts.map(([req]) => req.url)).toEqual([streamKey(WF)]);
+    expect(await caches.default.puts[0][1].text()).toBe('{"ids":[]}');
+  });
+
+  it("reads no further than STREAM_PAGE_MAX_BYTES and cancels the body", async () => {
+    const before = `<a href="https://youtube.com/watch?v=${WF_IDS[0]}">x</a>`;
+    const filler = "x".repeat(50_000);
+    const chunks = [before, filler, filler, filler, filler, `<a href="https://youtu.be/${WF_IDS[1]}">late</a>`,
+      filler];
+    const { resp, seen } = trackedPage(chunks);
+    respond(resp);
+    expect(await createClient(YT).resolveStream(WF)).toEqual([WF_IDS[0]]);
+    expect(seen.pulled).toBeLessThan(chunks.length - 1);
+    expect(seen.cancelled).toBe(true);
+  });
+
+  it("an ID that straddles the byte cap is cut off and dropped", async () => {
+    const link = `https://youtube.com/watch?v=${WF_IDS[2]}`;
+    const page = "x".repeat(STREAM_PAGE_MAX_BYTES - link.length + 3) + link;
+    respond(html(page));
+    expect(await createClient(YT).resolveStream(WF)).toEqual([]);
+  });
+
+  it("keeps at most STREAM_PAGE_MAX_IDS IDs and drops malformed candidates", async () => {
+    const good = ids(12);
+    const bad = ["https://youtube.com/watch?v=abcDEF123_", "https://youtube.com/watch?v=abcDEF123_-x",
+      "https://youtu.be/abcDEF12.45", "https://youtube.com/watch?v=abc$EF123_-"];
+    const page = [...bad, ...good.map((id) => `https://www.youtube.com/watch?v=${id}`)].map((u) => `<a href="${u}">`)
+      .join("\n");
+    respond(html(page));
+    expect(await createClient(YT).resolveStream(WF)).toEqual(good.slice(0, STREAM_PAGE_MAX_IDS));
+  });
+
+  it("a 302 to the ftc-events page gives [] and never reads that page", async () => {
+    const target = "https://ftc-events.firstinspires.org/2026/USMIOCLT";
+    const { resp, seen } = trackedPage([`<a href="https://youtu.be/${WF_IDS[0]}">`]);
+    const fetch = respond(new Response(null, { status: 302, headers: { Location: target } }), resp);
+    expect(await createClient(YT).resolveStream("https://fimav.us/live/2026/USMIOCLT")).toEqual([]);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["https://fimav.us/live/2026/USMIOCLT", target]);
+    expect(seen.pulled).toBe(0);
+  });
+
+  it("a 200 HTML page from another host, or a fimav.us 200 that isn't HTML, gives [] unread", async () => {
+    const other = trackedPage([`<a href="https://youtu.be/${WF_IDS[0]}">`]);
+    respond(other.resp);
+    expect(await createClient(YT).resolveStream("https://www.fimav.us/live/2026/USMISECMPWF")).toEqual([]);
+    expect(other.seen.pulled).toBe(0);
+    for (const type of ["application/json", "text/plain", null]) {
+      const resp = new Response(new Blob([FIMAV_WF_PAGE]).stream(), { headers: type ? { "Content-Type": type } : {} });
+      const text = vi.spyOn(resp, "text");
+      respond(resp);
+      expect(await createClient(YT).resolveStream(WF)).toEqual([]);
+      expect(text).not.toHaveBeenCalled();
+    }
+  });
+
+  it("the Content-Type check is case-insensitive", async () => {
+    respond(html(FIMAV_WF_PAGE, "TEXT/HTML"));
+    expect(await createClient(YT).resolveStream(WF)).toEqual(WF_IDS);
+  });
+
+  it("a body that fails mid-read gives [] without throwing", async () => {
+    const body = new ReadableStream({ pull(controller) { controller.error(new Error("reset")); } });
+    respond(new Response(body, { headers: { "Content-Type": "text/html" } }));
+    expect(await createClient(YT).resolveStream(WF)).toEqual([]);
+  });
+
+  it("a 200 HTML answer with no body gives []", async () => {
+    respond(new Response(null, { headers: { "Content-Type": "text/html" } }));
+    expect(await createClient(YT).resolveStream(WF)).toEqual([]);
+  });
+
+  it("pageYoutubeIds reads watch, embed and youtu.be links on the accepted hosts only", () => {
+    expect(pageYoutubeIds(FIMAV_CMP_PAGE)).toEqual(["z9JX3NURqh0", "WNXJXhVf5n0", "54EtO5LzLLU", "_T8k0-NZXe8",
+      "bwBx3tYSg_I", "KCJcjR78468"]);
+    const [a, b, c, d] = ids(4);
+    expect(pageYoutubeIds(`<a href="https://m.youtube.com/watch?v=${a}&t=5"></a>
+      <iframe src="//www.youtube.com/embed/${b}?autoplay=1"></iframe> http://youtu.be/${c} https://youtu.be/${a}
+      https://music.youtube.com/watch?v=${d} https://notyoutube.com/watch?v=${d} https://youtube.com/live/${d}`))
+      .toEqual([a, b, c]);
+    expect(pageYoutubeIds("")).toEqual([]);
   });
 });

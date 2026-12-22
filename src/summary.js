@@ -132,6 +132,25 @@ export const RECORDING_GAP_THRESHOLD = 60;
 // Most redirecting stream links resolved per event (each needs 5 subrequests left)
 export const STREAM_MAX_RESOLVE = 3;
 
+/** FIRST in Michigan's stream page for an event, tried when a Michigan event's own stream URLs give no video. */
+export function fimavUrl(season, code) {
+  return `https://fimav.us/live/${season}/${encodeURIComponent(code)}`;
+}
+
+/** A Michigan event: stateprov MI, or a code starting USMI. */
+export function isMichigan(ev) {
+  return (typeof ev.stateprov === "string" && ev.stateprov.trim().toUpperCase() === "MI")
+    || (typeof ev.code === "string" && ev.code.toUpperCase().startsWith("USMI"));
+}
+
+/** The division name of a division event: the text after the last " - " in its name, else null. */
+export function divisionName(ev) {
+  if (typeof ev.divisionCode !== "string" || !ev.divisionCode || typeof ev.name !== "string") return null;
+  const at = ev.name.lastIndexOf(" - ");
+  const name = at < 0 ? "" : ev.name.slice(at + 3).trim();
+  return name || null;
+}
+
 /** The event's YouTube video IDs, in eventVideos order, without duplicates. */
 export function eventYoutubeIds(ev) {
   return [...new Set(eventVideos(ev).map(youtubeId).filter(Boolean))];
@@ -182,14 +201,28 @@ export function parseDuration(value) {
 }
 
 /**
- * The Watch link for a match starting at matchMs: the first stream (in order) whose span holds it, opened
- * WATCH_LEAD_IN seconds early. streams are { id, start, end, ref, duration } in epoch ms; a null end is still
- * live until now. Offsets count from ref (start when absent); with a known duration (seconds), a match outside
- * the recording gets null.
+ * The stream for a match among those whose span holds it (in order): the first, unless it was read from a
+ * fimav.us page (page set). Then the only page stream holding it, or among several the only one whose title
+ * contains division (ignoring case); else null.
  */
-export function watchUrl(matchMs, streams, now = Date.now()) {
+function pickStream(holding, division) {
+  if (!holding.length || !holding[0].page) return holding[0] ?? null;
+  const pages = holding.filter((s) => s.page);
+  if (pages.length === 1) return pages[0];
+  if (!division) return null;
+  const named = pages.filter((s) => s.title?.toLowerCase().includes(division.toLowerCase()));
+  return named.length === 1 ? named[0] : null;
+}
+
+/**
+ * The Watch link for a match starting at matchMs, opened WATCH_LEAD_IN seconds early: the first stream (in order)
+ * whose span holds it, with page-read streams settled by title (pickStream). streams are { id, start, end, ref,
+ * duration, title, page? } in epoch ms; a null end is still live until now. Offsets count from ref (start when
+ * absent); with a known duration (seconds), a match outside the recording gets null.
+ */
+export function watchUrl(matchMs, streams, now = Date.now(), division = null) {
   if (matchMs === null) return null;
-  const stream = streams.find((s) => s.start <= matchMs && matchMs <= (s.end ?? now));
+  const stream = pickStream(streams.filter((s) => s.start <= matchMs && matchMs <= (s.end ?? now)), division);
   if (!stream) return null;
   const raw = Math.floor((matchMs - (stream.ref ?? stream.start)) / 1000);
   if (raw < 0 || (stream.duration != null && raw > stream.duration)) return null;
@@ -199,9 +232,10 @@ export function watchUrl(matchMs, streams, now = Date.now()) {
 /**
  * The streams of videos.list items for ids, in ids order; items without an actualStartTime are left out. A
  * recording more than RECORDING_GAP_THRESHOLD seconds shorter than its ended live span counts offsets back from
- * actualEndTime (ref = end - duration) and has gap set; every other stream counts from actualStartTime.
+ * actualEndTime (ref = end - duration) and has gap set; every other stream counts from actualStartTime. title is
+ * snippet.title (or null), and page is set for IDs in pageIds (read from a fimav.us page).
  */
-export function streamSpans(items, ids) {
+export function streamSpans(items, ids, pageIds = new Set()) {
   const spans = [];
   for (const item of items) {
     const details = item?.liveStreamingDetails || {};
@@ -209,7 +243,9 @@ export function streamSpans(items, ids) {
     if (!ids.includes(item?.id) || Number.isNaN(start)) continue;
     const parsed = details.actualEndTime ? Date.parse(details.actualEndTime) : null;
     const end = Number.isNaN(parsed) ? null : parsed;
-    const span = { id: item.id, start, end, ref: start, duration: null };
+    const title = typeof item.snippet?.title === "string" ? item.snippet.title : null;
+    const span = { id: item.id, start, end, ref: start, duration: null, title };
+    if (pageIds.has(item.id)) span.page = true;
     const duration = parseDuration(item.contentDetails?.duration);
     const gap = end !== null && duration > 0 ? (end - start) / 1000 - duration : 0;
     if (gap > RECORDING_GAP_THRESHOLD) Object.assign(span, { ref: end - duration * 1000, duration, gap });
@@ -391,27 +427,40 @@ export async function eventSummary(api, season, ev, team, today) {
   }
 
   // Watch links: one YouTube call for the stream times, only when some played match has a start time;
-  // a stream link that isn't a YouTube URL first has its redirects followed, for at most STREAM_MAX_RESOLVE links
+  // a stream link that isn't a YouTube URL first has its redirects followed, for at most STREAM_MAX_RESOLVE links,
+  // and a Michigan event with no video from those tries its fimav.us page as one of them
   if ([...starts.values()].some(Boolean)) {
     const found = [];
+    const pageIds = new Set(); // IDs read from a fimav.us page, as opposed to a direct URL or a redirect
     let resolved = 0;
-    for (const url of eventVideos(ev)) {
-      let id = youtubeId(url);
-      if (!id && resolved < STREAM_MAX_RESOLVE) {
-        resolved++;
-        id = await api.resolveStream(url, opts);
-      }
+    const resolve = async (url) => {
+      resolved++;
+      const ids = await api.resolveStream(url, opts);
+      if (ids.page) for (const id of ids) pageIds.add(id);
+      found.push(...ids);
+    };
+    const urls = eventVideos(ev);
+    for (const url of urls) {
+      const id = youtubeId(url);
       if (id) found.push(id);
+      else if (resolved < STREAM_MAX_RESOLVE) await resolve(url);
+    }
+    const candidate = isMichigan(ev) ? fimavUrl(season, code) : null;
+    if (candidate && !found.length && !urls.includes(candidate) && resolved < STREAM_MAX_RESOLVE) {
+      await resolve(candidate);
     }
     const ids = [...new Set(found)];
     const items = ids.length ? await api.videos(ids) : null;
     if (items) {
-      const streams = streamSpans(items, ids);
+      const streams = streamSpans(items, ids, pageIds);
       for (const { id, gap } of streams) {
         if (gap) console.log(JSON.stringify({ msg: "YouTube recording gap", event: code, video: id,
           gapSeconds: Math.round(gap) }));
       }
-      for (const [entry, time] of starts) entry.watchUrl = watchUrl(matchInstant(time, ev.timezone), streams);
+      const division = divisionName(ev);
+      for (const [entry, time] of starts) {
+        entry.watchUrl = watchUrl(matchInstant(time, ev.timezone), streams, Date.now(), division);
+      }
     }
   }
   return out;

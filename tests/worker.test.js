@@ -3,7 +3,7 @@ import worker from "../src/index.js";
 import { API_BASE, ApiError, YOUTUBE_VIDEOS } from "../src/ftc.js";
 import { TEAM_LIST_REFRESH, trimTeam } from "../src/teams.js";
 import {
-  EVENT_PAST, FakeKV, MATCHES, fakeApi, pagedTeams, scheduled, serveUpstream, team,
+  EVENT_PAST, FIMAV_WF_PAGE, FakeKV, MATCHES, fakeApi, pagedTeams, scheduled, serveUpstream, team,
 } from "./fixtures.js";
 import { OPR_EVENTS_PER_RUN, OPR_WALK_VERSION } from "../src/opr.js";
 import { eventSummary } from "../src/summary.js";
@@ -1170,13 +1170,64 @@ describe("event route watch links", () => {
       expect(total).toBeLessThanOrEqual(33);
     });
 
+  describe("fimav.us pages", () => {
+    const WF_URL = "https://fimav.us/live/2026/USMISECMPWF";
+    const WF_EVENT = { ...EVENT_PAST, code: "USMISECMPWF", divisionCode: "USMISECMP", liveStreamUrl: null,
+      name: "Michigan - FiM Championship SE - Woodie Flowers Division", timezone: "America/Detroit" };
+    const DAY1 = "_T8k0-NZXe8";
+    const ytItems = { items: [
+      { id: DAY1, snippet: { title: "2026 MI FTC Michigan - FiM Championship SE - Woodie Flowers Division - Day 1" },
+        liveStreamingDetails: { actualStartTime: "2026-11-01T14:00:00Z", actualEndTime: "2026-11-01T22:00:00Z" } }] };
+    function serveWith(ev) {
+      const ftc = serveUpstream(fakeApi({ events: [ev], matches: TIMED }));
+      const fetch = vi.fn(async (url, init) => {
+        if (String(url) === WF_URL) {
+          return new Response(FIMAV_WF_PAGE, { headers: { "Content-Type": "text/html; charset=utf-8",
+            "Set-Cookie": "PAGE_COOKIE=1" } });
+        }
+        return String(url).startsWith(YOUTUBE_VIDEOS) ? Response.json(ytItems) : ftc(url, init);
+      });
+      vi.stubGlobal("fetch", fetch);
+      return fetch;
+    }
+
+    it("a Michigan event with no stream URL links matches from its fimav.us page, within 33 subrequests", async () => {
+      const fetch = serveWith(WF_EVENT);
+      const match = vi.spyOn(caches.default, "match");
+      const put = vi.spyOn(caches.default, "put");
+      const { status, body } = await get("/api/team/1/event/USMISECMPWF", env({ YOUTUBE_API_KEY: KEY }));
+      expect(status).toBe(200);
+      const e = JSON.parse(body);
+      expect(e.matches[0].watchUrl).toBe(`https://www.youtube.com/watch?v=${DAY1}&t=320s`);
+      expect(e.videos).toEqual([]);
+      expect(body).not.toContain("watch-button");
+      expect(body).not.toContain("PAGE_COOKIE");
+      const page = fetch.mock.calls.filter(([url]) => String(url) === WF_URL);
+      expect(page).toHaveLength(1);
+      expect(Object.keys(page[0][1].headers)).toEqual(["User-Agent"]);
+      const counts = [fetch.mock.calls.length, match.mock.calls.length, put.mock.calls.length];
+      expect(counts).toEqual([6, 6, 6]); // 4 FTC calls, the page and videos.list
+      expect(counts.reduce((a, b) => a + b)).toBeLessThanOrEqual(33);
+      const stored = caches.default.puts.find(([req]) => req.url.includes("/streams?url="));
+      expect(await stored[1].json()).toEqual({ ids: ["WNXJXhVf5n0", DAY1, "KCJcjR78468"], page: true });
+    });
+
+    it("a non-Michigan event never fetches fimav.us", async () => {
+      const fetch = serveWith({ ...WF_EVENT, code: "USOHCMP", stateprov: "OH" });
+      const { status, body } = await get("/api/team/1/event/USOHCMP", env({ YOUTUBE_API_KEY: KEY }));
+      expect(status).toBe(200);
+      expect(JSON.parse(body).matches.map((m) => m.watchUrl)).toEqual([null, null, null, null, null]);
+      expect(fetch.mock.calls.filter(([url]) => String(url).includes("fimav.us"))).toEqual([]);
+    });
+  });
+
   it("the key never appears in the response, the logged calls, the cache keys or any console output", async () => {
     serve(() => Response.json(stream("2026-11-01T14:00:00Z")));
     const { body } = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));
     expect(JSON.parse(body).matches[0].watchUrl).not.toBeNull();
     const [line] = logLines();
     expect(line.ftc.map((c) => c.path))
-      .toContain(`youtube/v3/videos?part=liveStreamingDetails%2CcontentDetails&id=${ID}`);
+      .toContain(`youtube/v3/videos?part=snippet%2CliveStreamingDetails%2CcontentDetails&id=${ID}`);
     serve(() => new Response(`denied ${KEY}`, { status: 403 }));
     caches.default.store.clear();
     await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));
