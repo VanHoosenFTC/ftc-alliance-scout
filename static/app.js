@@ -601,6 +601,9 @@ ${live.length ? `
 let lastHistory = null; // the shown /history response, redrawn on resize
 let historyToken = 0; // changes on every open, so a late response from an older open is dropped
 let historyChartWidth = window.innerWidth;
+// Narrowest a season column gets: the widest line of historyLabel's narrowest layout ("npOPR 123.4", about
+// 83 units) or season label ("2026–27", about 53), plus the 8-unit margin. Narrower charts scroll sideways.
+const HISTORY_MIN_COL = 96;
 
 $("home-content").addEventListener("click", (e) => {
   if (e.target.closest("#opr-history-btn") && lastSummary) openHistory(lastSummary.team);
@@ -617,7 +620,14 @@ window.addEventListener("resize", () => {
   if (window.innerWidth === historyChartWidth || !lastHistory || $("view-history").hidden) return;
   historyChartWidth = window.innerWidth;
   $("history-chart-slot").innerHTML = historyChart(lastHistory);
+  scrollHistoryChart();
 });
+
+// Scrolls a chart wider than its card to the right end, so the newest seasons show first.
+function scrollHistoryChart() {
+  const chart = document.querySelector("#history-chart-slot .history-chart");
+  if (chart) chart.scrollLeft = chart.scrollWidth;
+}
 
 // Opens the history view for a team ({ number, name }) and loads every season's world rank.
 async function openHistory(t) {
@@ -663,6 +673,7 @@ function renderHistory(d) {
         <tbody>${rows}</tbody>
       </table>
     </div>`;
+  scrollHistoryChart();
 }
 
 // One season's point label, as the fewest lines that fit `width` (about 7.5 units per character).
@@ -688,9 +699,11 @@ function historyChart(d) {
   const ticks = [];
   for (let t = 0; t <= hi; t += step) ticks.push(t);
 
-  // The same width rule as oprChart, so the 13px labels stay 13px on a phone.
-  const W = Math.max(280, Math.min(960, window.innerWidth) - 50);
+  // The same width rule as oprChart, so the 13px labels stay 13px on a phone. When the columns would be
+  // narrower than HISTORY_MIN_COL, the chart is drawn wider at one pixel per unit and its card scrolls.
+  const fit = Math.max(280, Math.min(960, window.innerWidth) - 50);
   const left = `top ${hi}%`.length * 7 + 10, right = 8, top = 12, bottom = 32;
+  const W = Math.max(fit, left + right + seasons.length * HISTORY_MIN_COL);
   const col = (W - left - right) / seasons.length;
   const labels = seasons.map((s) => (s.rank == null ? null : historyLabel(s, col - 8)));
   const labelH = Math.max(...labels.map((l) => (l ? l.length : 1))) * 15;
@@ -728,8 +741,8 @@ function historyChart(d) {
   }).join("");
 
   return `
-    <div class="opr-chart">
-      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="World npOPR percentile by season for team ${esc(d.team)}">
+    <div class="opr-chart history-chart">
+      <svg viewBox="0 0 ${W} ${H}"${W > fit ? ` style="width: ${W}px"` : ""} role="img" aria-label="World npOPR percentile by season for team ${esc(d.team)}">
         ${grid}${lines}${marks}
       </svg>
     </div>`;

@@ -195,6 +195,7 @@ button.primary:disabled { opacity: .6; cursor: default; }
   padding: 12px 8px;
 }
 .opr-chart svg { display: block; width: 100%; height: auto; }
+.history-chart { overflow-x: auto; }
 .opr-grid { stroke: var(--border); stroke-width: 1; }
 .opr-tick, .opr-label { fill: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .opr-line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; }
