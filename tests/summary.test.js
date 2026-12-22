@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { API_BASE, ApiError, createClient } from "../src/ftc.js";
 import {
-  RECORDING_GAP_THRESHOLD, STREAM_MAX_RESOLVE, WATCH_LEAD_IN, allianceTeams, computeOpr, eventStatus, eventSummary,
-  eventVideos, eventYoutubeIds, isScored, matchInstant, npQualAlliances, parseDate, parseDuration, solveLinear,
-  streamSpans, teamEvent, teamInfo, teamSummary, todayUtc, watchUrl, youtubeId,
+  RECORDING_GAP_THRESHOLD, STREAM_MAX_RESOLVE, WATCH_LEAD_IN, allianceTeams, computeOpr, divisionName, eventStatus,
+  eventSummary, eventVideos, eventYoutubeIds, fimavUrl, isMichigan, isScored, matchInstant, npQualAlliances, parseDate,
+  parseDuration, solveLinear, streamSpans, teamEvent, teamInfo, teamSummary, todayUtc, watchUrl, youtubeId,
 } from "../src/summary.js";
 import {
-  EVENT_FUTURE, EVENT_PAST, MATCHES, TODAY, fakeApi, match, matchScore, scheduled, serveUpstream,
+  EVENT_FUTURE, EVENT_PAST, FIMAV_CMP_PAGE, FIMAV_WF_PAGE, MATCHES, TODAY, fakeApi, match, matchScore, pageResult,
+  scheduled, serveUpstream,
 } from "./fixtures.js";
 
 const EVENT_LIVE = { ...EVENT_PAST, code: "USMILIVE", dateStart: `${TODAY}T00:00:00`, dateEnd: "2026-12-19T00:00:00" };
@@ -740,7 +741,7 @@ describe("youtube watch links", () => {
 
     it("USMIMIQ2 regression: Q6 counts back from actualEndTime - duration", () => {
       const streams = streamSpans([item("PT10H24M50S")], [ID]);
-      expect(streams).toEqual([{ id: ID, start, end, ref: end - 37490e3, duration: 37490, gap: 2270 }]);
+      expect(streams).toEqual([{ id: ID, start, end, ref: end - 37490e3, duration: 37490, gap: 2270, title: null }]);
       expect(watchUrl(q6, streams)).toMatch(/&t=11094s$/);
     });
 
@@ -753,7 +754,7 @@ describe("youtube watch links", () => {
 
     it("still live: no actualEndTime counts from actualStartTime", () => {
       const streams = streamSpans([item("PT1H", { actualStartTime: LIVE.actualStartTime })], [ID]);
-      expect(streams[0]).toEqual({ id: ID, start, end: null, ref: start, duration: null });
+      expect(streams[0]).toEqual({ id: ID, start, end: null, ref: start, duration: null, title: null });
       expect(watchUrl(start + 7200e3, streams, start + 9000e3)).toBe(url(7190));
     });
 
@@ -786,7 +787,7 @@ describe("youtube watch links", () => {
         expect(watchUrl(q6, streams)).toBe(url(13364));
       }
       const badEnd = streamSpans([item("PT1H", { ...LIVE, actualEndTime: "not a time" })], [ID]);
-      expect(badEnd[0]).toEqual({ id: ID, start, end: null, ref: start, duration: null });
+      expect(badEnd[0]).toEqual({ id: ID, start, end: null, ref: start, duration: null, title: null });
     });
   });
 
@@ -853,7 +854,7 @@ describe("youtube watch links", () => {
       const redirected = { ...ev, liveStreamUrl: FIMAV, webcasts: [] };
 
       it("a redirector that resolves gives the matches a watchUrl; videos still lists the original URL", async () => {
-        const api = fakeApi({ matches: [timed("2026-10-31T09:05:30")], videos: [DAY1], streams: { [FIMAV]: ID } });
+        const api = fakeApi({ matches: [timed("2026-10-31T09:05:30")], videos: [DAY1], streams: { [FIMAV]: [ID] } });
         const s = await eventSummary(api, 2026, redirected, 1, TODAY);
         expect(api.resolveStream.mock.calls).toEqual([[FIMAV, { final: true }]]);
         expect(api.videos.mock.calls).toEqual([[[ID]]]);
@@ -865,7 +866,7 @@ describe("youtube watch links", () => {
         async () => {
           const mixed = { ...ev, liveStreamUrl: FIMAV, webcasts: [`https://youtu.be/${ID2}`, "https://b.example/s"] };
           const api = fakeApi({ matches: [timed("2026-10-31T09:05:30")], videos: [DAY1],
-            streams: { [FIMAV]: ID, "https://b.example/s": ID2 } });
+            streams: { [FIMAV]: [ID], "https://b.example/s": [ID2] } });
           await eventSummary(api, 2026, mixed, 1, TODAY);
           expect(api.resolveStream.mock.calls.map(([url]) => url)).toEqual([FIMAV, "https://b.example/s"]);
           expect(api.videos.mock.calls).toEqual([[[ID, ID2]]]);
@@ -882,17 +883,155 @@ describe("youtube watch links", () => {
       });
 
       it("no played match start times: no resolution", async () => {
-        const api = fakeApi({ matches: [timed(null)], streams: { [FIMAV]: ID } });
+        const api = fakeApi({ matches: [timed(null)], streams: { [FIMAV]: [ID] } });
         await eventSummary(api, 2026, redirected, 1, TODAY);
         expect(api.resolveStream).not.toHaveBeenCalled();
       });
 
       it("upcoming events and the team summary make no resolution calls", async () => {
-        const api = fakeApi({ events: [{ ...EVENT_FUTURE, liveStreamUrl: FIMAV }], streams: { [FIMAV]: ID } });
+        const api = fakeApi({ events: [{ ...EVENT_FUTURE, liveStreamUrl: FIMAV }], streams: { [FIMAV]: [ID] } });
         await teamSummary(api, 2026, 1, TODAY);
         await eventSummary(api, 2026, { ...EVENT_FUTURE, liveStreamUrl: FIMAV }, 1, TODAY);
         expect(api.resolveStream).not.toHaveBeenCalled();
       });
+    });
+
+    describe("fimav.us pages", () => {
+      const WF_URL = "https://fimav.us/live/2026/USMISECMPWF";
+      const span = (id, title, start, end) => ({ id, snippet: { title },
+        liveStreamingDetails: { actualStartTime: start, actualEndTime: end } });
+      const WF = "Woodie Flowers Division";
+      const MC = "Marie Curie Division";
+      const title = (division, day) => `2026 MI FTC Michigan - FiM Championship SE - ${division} - ${day} (Youtube)`;
+      // USMISECMPWF: a Michigan division event with no stream URL of its own
+      const wfEvent = { code: "USMISECMPWF", name: "Michigan - FiM Championship SE - Woodie Flowers Division",
+        divisionCode: "USMISECMP", stateprov: "MI", liveStreamUrl: null, timezone: "America/Detroit",
+        dateStart: "2026-10-31T00:00:00", dateEnd: "2026-11-01T00:00:00" };
+      const WF_ITEMS = [
+        span("WNXJXhVf5n0", title(WF, "Practice Day"), "2026-10-30T20:00:00Z", "2026-10-30T23:00:00Z"),
+        span("_T8k0-NZXe8", title(WF, "Day 1"), "2026-10-31T13:00:00Z", "2026-10-31T22:00:00Z"),
+        span("KCJcjR78468", title(WF, "Day 2"), "2026-11-01T14:00:00Z", "2026-11-01T22:00:00Z"),
+      ];
+      const dayMatches = () => [
+        timed("2026-10-31T09:05:30", { description: "Q1" }), // Day 1, EDT: 13:05:30Z
+        timed("2026-11-01T09:01:00", { description: "Q2" }), // Day 2, EST: 14:01:00Z
+      ];
+      const links = (s) => Object.fromEntries(s.matches.map((m) => [m.name, m.watchUrl]));
+
+      it("helpers: fimavUrl, isMichigan and divisionName", () => {
+        expect(fimavUrl(2026, "USMISECMPWF")).toBe(WF_URL);
+        expect(fimavUrl(2026, "A B/C")).toBe("https://fimav.us/live/2026/A%20B%2FC");
+        expect(isMichigan({ stateprov: " mi ", code: "XX1" })).toBe(true);
+        expect(isMichigan({ code: "usmiq1" })).toBe(true);
+        expect(isMichigan({ stateprov: "OH", code: "USOHQ1" })).toBe(false);
+        expect(isMichigan({})).toBe(false);
+        expect(divisionName(wfEvent)).toBe(WF);
+        expect(divisionName({ ...wfEvent, divisionCode: null })).toBeNull();
+        expect(divisionName({ ...wfEvent, divisionCode: "" })).toBeNull();
+        expect(divisionName({ ...wfEvent, name: "Woodie Flowers Division" })).toBeNull();
+        expect(divisionName({ ...wfEvent, name: "Championship -  " })).toBeNull();
+        expect(divisionName({ ...wfEvent, name: undefined })).toBeNull();
+      });
+
+      it("USMISECMPWF: the page's Day 1 and Day 2 videos link the matches played during them", async () => {
+        const api = fakeApi({ matches: dayMatches(), videos: WF_ITEMS,
+          streams: { [WF_URL]: pageResult("WNXJXhVf5n0", "_T8k0-NZXe8", "KCJcjR78468") } });
+        const s = await eventSummary(api, 2026, wfEvent, 1, TODAY);
+        expect(api.resolveStream.mock.calls).toEqual([[WF_URL, { final: true }]]);
+        expect(api.videos.mock.calls).toEqual([[["WNXJXhVf5n0", "_T8k0-NZXe8", "KCJcjR78468"]]]);
+        expect(links(s).Q1).toContain("v=_T8k0-NZXe8");
+        expect(links(s).Q2).toContain("v=KCJcjR78468");
+        expect(links(s).Q1).toBe("https://www.youtube.com/watch?v=_T8k0-NZXe8&t=320s");
+        expect(s.videos).toEqual([]);
+      });
+
+      describe("overlapping division videos from the USMISECMP page", () => {
+        // both divisions stream Day 1 at the same time; Marie Curie comes first on the page
+        const items = [
+          span("54EtO5LzLLU", title(MC, "Day 1"), "2026-10-31T13:00:00Z", "2026-10-31T22:00:00Z"),
+          span("_T8k0-NZXe8", title(WF, "Day 1"), "2026-10-31T13:00:30Z", "2026-10-31T22:00:00Z"),
+        ];
+        const pageIds = pageResult("54EtO5LzLLU", "_T8k0-NZXe8");
+        const run = (ev, videos = items) => eventSummary(
+          fakeApi({ matches: [timed("2026-10-31T09:05:30", { description: "Q1" })], videos,
+            streams: { [fimavUrl(2026, ev.code)]: pageIds } }), 2026, ev, 1, TODAY);
+
+        it("the fixture page lists both divisions interleaved", () => {
+          expect(FIMAV_CMP_PAGE).toContain(MC);
+          expect(FIMAV_CMP_PAGE).toContain(WF);
+          expect(FIMAV_WF_PAGE).not.toContain(MC);
+        });
+
+        it("the division event links the video whose snippet.title names its division", async () => {
+          expect((await run(wfEvent)).matches[0].watchUrl)
+            .toBe("https://www.youtube.com/watch?v=_T8k0-NZXe8&t=290s");
+          const upper = items.map((i) => ({ ...i, snippet: { title: i.snippet.title.toUpperCase() } }));
+          expect((await run(wfEvent, upper)).matches[0].watchUrl).toContain("v=_T8k0-NZXe8");
+        });
+
+        it("no title naming the division, or no divisionCode, gives null", async () => {
+          const untitled = items.map(({ snippet, ...rest }) => rest);
+          expect((await run(wfEvent, untitled)).matches[0].watchUrl).toBeNull();
+          const both = items.map((i) => ({ ...i, snippet: { title: `${title(MC, "Day 1")} ${WF}` } }));
+          expect((await run(wfEvent, both)).matches[0].watchUrl).toBeNull();
+          const parent = { ...wfEvent, code: "USMISECMP", name: "Michigan - FiM Championship SE", divisionCode: null,
+            liveStreamUrl: "" };
+          expect((await run(parent)).matches[0].watchUrl).toBeNull();
+        });
+
+        it("one page video holding the match is used without a title", async () => {
+          const one = [items[0], { ...items[1], liveStreamingDetails: { actualStartTime: "2026-11-01T13:00:00Z" } }];
+          expect((await run({ ...wfEvent, divisionCode: null }, one)).matches[0].watchUrl).toContain("v=54EtO5LzLLU");
+        });
+
+        it("a direct URL holding the match first wins over page videos", async () => {
+          const direct = { ...wfEvent, liveStreamUrl: "https://twitch.tv/ftc", webcasts: [`https://youtu.be/${ID}`] };
+          const api = fakeApi({ matches: [timed("2026-10-31T09:05:30")], videos: [DAY1, ...items] });
+          expect((await eventSummary(api, 2026, direct, 1, TODAY)).matches[0].watchUrl).toContain(`v=${ID}`);
+          // the twitch link resolves to nothing, but a direct ID was found, so the page is never tried
+          expect(api.resolveStream.mock.calls.map(([url]) => url)).toEqual(["https://twitch.tv/ftc"]);
+        });
+
+        it("page videos holding the match before a direct one still go through the title rule", async () => {
+          const mixed = { ...wfEvent, liveStreamUrl: "https://r.example/s", webcasts: [`https://youtu.be/${ID}`] };
+          const api = fakeApi({ matches: [timed("2026-10-31T09:05:30")], videos: [...items, DAY1],
+            streams: { "https://r.example/s": pageIds } });
+          expect((await eventSummary(api, 2026, mixed, 1, TODAY)).matches[0].watchUrl).toContain("v=_T8k0-NZXe8");
+        });
+      });
+
+      it("a non-Michigan event with no stream URLs never tries fimav.us", async () => {
+        const ohio = { ...wfEvent, code: "USOHCMP", stateprov: "OH" };
+        const api = fakeApi({ matches: dayMatches(), videos: WF_ITEMS });
+        const s = await eventSummary(api, 2026, ohio, 1, TODAY);
+        expect(api.resolveStream).not.toHaveBeenCalled();
+        expect(api.videos).not.toHaveBeenCalled();
+        expect(s.matches.map((m) => m.watchUrl)).toEqual([null, null]);
+      });
+
+      it("OCCRA: the fimav.us URL already in liveStreamUrl is resolved once and not tried again", async () => {
+        const occra = { ...EVENT_PAST, code: "USMIOCLT", timezone: "America/Detroit",
+          liveStreamUrl: "https://fimav.us/live/2026/USMIOCLT" };
+        const api = fakeApi({ matches: dayMatches(), videos: WF_ITEMS });
+        const s = await eventSummary(api, 2026, occra, 1, TODAY);
+        expect(api.resolveStream.mock.calls.map(([url]) => url)).toEqual(["https://fimav.us/live/2026/USMIOCLT"]);
+        expect(s.matches.map((m) => m.watchUrl)).toEqual([null, null]);
+      });
+
+      it("a Michigan stream URL that resolves to nothing falls back to the candidate as one of the resolutions",
+        async () => {
+          const many = { ...wfEvent, webcasts: ["https://a.example/s", "https://b.example/s"] };
+          const api = fakeApi({ matches: dayMatches(), videos: WF_ITEMS,
+            streams: { [WF_URL]: pageResult("_T8k0-NZXe8", "KCJcjR78468") } });
+          expect(links(await eventSummary(api, 2026, many, 1, TODAY)).Q1).toContain("v=_T8k0-NZXe8");
+          expect(api.resolveStream.mock.calls.map(([url]) => url))
+            .toEqual(["https://a.example/s", "https://b.example/s", WF_URL]);
+          const full = { ...many, webcasts: [...many.webcasts, "https://c.example/s"] };
+          const capped = fakeApi({ matches: dayMatches() });
+          await eventSummary(capped, 2026, full, 1, TODAY);
+          expect(capped.resolveStream).toHaveBeenCalledTimes(STREAM_MAX_RESOLVE);
+          expect(capped.resolveStream.mock.calls.map(([url]) => url)).not.toContain(WF_URL);
+        });
     });
 
     describe("recording gap log", () => {
