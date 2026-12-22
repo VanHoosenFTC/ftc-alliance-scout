@@ -11,7 +11,7 @@ export const LIVE_RECHECK = 900;
 // call (match, put, delete) counts, and each createClient client enforces it
 export const MAX_OUTBOUND = 50;
 // Seasons the API accepts in ?season=, newest first; config() adds FTC_SEASON when it is missing
-export const SUPPORTED_SEASONS = [2026, 2025, 2024];
+export const SUPPORTED_SEASONS = [2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019];
 // Most fetches one stream-link resolution makes, and the timeout of each
 export const STREAM_MAX_HOPS = 3;
 export const STREAM_TIMEOUT_MS = 3000;

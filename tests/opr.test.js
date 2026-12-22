@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "../src/ftc.js";
+import { ApiError, config } from "../src/ftc.js";
 import {
   OPR_EVENTS_PER_RUN, OPR_EVENT_LIST_REFRESH, OPR_FINAL_GRACE_DAYS, OPR_GRACE_REFRESH, OPR_LIVE_REFRESH,
   OPR_WALK_VERSION, dueEvents, eventOprs, isComplete, isFinal, oprKey, oprWalkKey, oprHistory, refreshOprRanks,
@@ -146,6 +146,25 @@ describe("refreshOprRanks", () => {
     expect(paths(api)).toEqual(["2025/events", "2025/matches/OLD"]);
     expect(result).toMatchObject({ season: 2025, status: "done", events: 1 });
     expect(kv.writes.slice(writes).map(([, key]) => key)).toEqual(["opr:2025:walk", "opr:2025"]);
+  });
+
+  it("over every supported season it works on 2026 first, and on 2019 only when every newer season is idle", async () => {
+    const seasons = config({}).seasons;
+    expect(seasons).toEqual([2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019]);
+    const api = fakeApi({ events: { 2026: [ev("NEW", "2026-11-01")], 2019: [ev("OLD", "2019-11-01")] } });
+    let kv = new FakeKV();
+    expect(await refreshOprRanks(api, kv, seasons, [], TODAY)).toMatchObject({ season: 2026, status: "done" });
+    expect(paths(api)).toEqual(["2026/events", "2026/matches/NEW"]);
+
+    api.mockClear();
+    const done = { version: OPR_WALK_VERSION, listLoadedAt: NOW, events: { DONE: { dateStart: "2020-01-01",
+      dateEnd: "2020-01-01", fetchedAt: 1, final: true, oprs: [] } } };
+    kv = new FakeKV(Object.fromEntries(seasons.slice(0, -1).map((season) => [oprWalkKey(season),
+      JSON.stringify(done)])));
+    expect(await refreshOprRanks(api, kv, seasons, [], TODAY)).toMatchObject({ season: 2019, status: "done",
+      events: 1 });
+    expect(paths(api)).toEqual(["2019/events", "2019/matches/OLD"]);
+    expect(kv.writes.map(([, key]) => key)).toEqual(["opr:2019:walk", "opr:2019"]);
   });
 
   it("live events are fetched again only after OPR_LIVE_REFRESH, and once more when they have ended", async () => {
@@ -543,13 +562,16 @@ describe("oprHistory", () => {
   it("gives seasonOprRank's result per season in order, with nulls where unranked, from one read each", async () => {
     const kv = new FakeKV(Object.fromEntries([list(2026, [[1, 90, "A"], [2, 80, "B"]]),
       list(2024, [[3, 70, "C"], [1, 50, "D"]])]));
-    const seasons = await oprHistory(kv, [2026, 2025, 2024], 1);
+    const none = { rank: null, of: null, topPercent: null, bestOpr: null, event: null };
+    const seasons = await oprHistory(kv, config({}).seasons, 1);
     expect(seasons).toEqual([
       { season: 2026, ...(await seasonOprRank(kv, 2026, 1)) },
-      { season: 2025, rank: null, of: null, topPercent: null, bestOpr: null, event: null },
+      { season: 2025, ...none },
       { season: 2024, rank: 2, of: 2, topPercent: 100, bestOpr: 50, event: "D" },
+      ...[2023, 2022, 2021, 2020, 2019].map((season) => ({ season, ...none })),
     ]);
     expect(seasons[0]).toMatchObject({ rank: 1, of: 2, topPercent: 50, bestOpr: 90, event: "A" });
-    expect(kv.reads.slice(0, 3)).toEqual(["opr:2026", "opr:2025", "opr:2024"]);
+    expect(kv.reads.slice(0, 8)).toEqual(["opr:2026", "opr:2025", "opr:2024", "opr:2023", "opr:2022", "opr:2021",
+      "opr:2020", "opr:2019"]);
   });
 });

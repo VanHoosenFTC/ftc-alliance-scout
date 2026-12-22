@@ -528,10 +528,18 @@ describe("team", () => {
     });
   });
 
-  it("teamInfo not registered", async () => {
+  it("teamInfo for a team with no such season is a 404", async () => {
     await expect(teamInfo(fakeApi({ teams: [] }), 2026, 42)).rejects.toMatchObject({
-      status: 404, message: "Team 42 is not registered for the 2026 season.",
+      status: 404, message: "Team 42 has no 2026–27 season.",
     });
+    const missing = vi.fn(async () => {
+      throw new ApiError(400, 'FTC API error 400: "Malformed Parameter Format In Request : Team number 42 was not found"');
+    });
+    await expect(teamInfo(missing, 2019, 42)).rejects.toMatchObject({ status: 404,
+      message: "Team 42 has no 2019–20 season." });
+    // any other 400 passes through unchanged
+    const other = new ApiError(400, "FTC API error 400: The supplied API key was not found.");
+    await expect(teamInfo(vi.fn(async () => { throw other; }), 2019, 42)).rejects.toBe(other);
     await expect(teamInfo(vi.fn(async () => ({})), 2026, 42)).rejects.toMatchObject({ status: 404 });
   });
 

@@ -491,9 +491,22 @@ export async function eventSummary(api, season, ev, team, today) {
   return out;
 }
 
+/** The FTC season name, "2019–20" for 2019. */
+const seasonName = (season) => `${season}–${String(season + 1).slice(2)}`;
+
 export async function teamInfo(api, season, team) {
-  const teams = (await api(`${season}/teams`, { teamNumber: team })).teams || [];
-  if (!teams.length) throw new ApiError(404, `Team ${team} is not registered for the ${season} season.`);
+  let data;
+  try {
+    data = await api(`${season}/teams`, { teamNumber: team });
+  } catch (e) {
+    // FTC answers 400 "Team number N was not found" for a team that didn't play that season
+    if (e.status === 400 && /Team number \d+ was not found/.test(e.message)) {
+      throw new ApiError(404, `Team ${team} has no ${seasonName(season)} season.`);
+    }
+    throw e;
+  }
+  const teams = data.teams || [];
+  if (!teams.length) throw new ApiError(404, `Team ${team} has no ${seasonName(season)} season.`);
   return teams[0];
 }
 
