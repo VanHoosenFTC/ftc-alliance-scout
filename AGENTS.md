@@ -35,9 +35,49 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `predictedBlue`: the alliance sums of the teams' npOPRs at that event, or `null`
   unless all four teams have one; every other event has `upcomingMatches: []`.
   Each entry in `matches` has `watchUrl`, a link into the event's YouTube stream at
-  that match, or `null` (`upcomingMatches` entries have no such field). It needs the
-  optional `YOUTUBE_API_KEY` Worker secret (or `.dev.vars` entry); without it the
-  feature is off, no YouTube call is made and every `watchUrl` is `null`. `youtubeId`
+  that match, or `null` (`upcomingMatches` entries have no such field). Links come
+  from The Orange Alliance (TOA) first, then are computed from stream times for the
+  matches still without one.
+  TOA links need the optional `TOA_API_KEY` Worker secret (or `.dev.vars` entry);
+  without it there is no TOA call. When the event has a played match, `eventSummary`
+  calls `ftcGet.toaMatches(season, code, { final })` once, which returns trimmed
+  items or `null` and never throws. Its mapping step finds the TOA event whose
+  `season_key` is `toaSeasonKey(season)` (the last two digits of the season and of the
+  next year: 2026 → `"2627"`) and whose `first_event_code`, uppercased, is the FTC code
+  uppercased (divisions included: USMISECMPWF → `2627-FIM-SECMP2`), in TOA's full
+  season list (`GET /event?season_key=`, about 1.1 MB); no match, several, or an
+  `event_key` outside `^[A-Za-z0-9-]{1,40}$` means no TOA for the event. Only
+  `{ key }` is cached, under
+  `https://ftc-alliance-scout.invalid/toa/event?season=<season>&code=<CODE>`, for
+  `CACHE_TTL_FINAL` when found, and when not found for `CACHE_TTL_FINAL` on a
+  completed event, else `CACHE_TTL`. Its matches step (`GET /event/<key>/matches`)
+  caches only the trimmed items `{ level, series, number, play, red, blue, url }` of
+  matches with a valid video, under
+  `https://ftc-alliance-scout.invalid/toa/matches?event=<key>`, for `CACHE_TTL_FINAL`
+  on a completed event, else `CACHE_TTL`; so videos TOA adds later to a completed
+  event appear within `CACHE_TTL_FINAL`. `level`, `series` and `number` come from the
+  `match_key`: `-Q010-1` is Qual 10, `-E301-1` playoff series 3 match 1 (all but the
+  last two digits are the series, and `tournament_level` must be `200 + series`);
+  the trailing number is the play. Cached values are re-checked. Each step needs 3
+  subrequests left (else `null`), shares `MAX_OUTBOUND`, sends only `X-TOA-Key`,
+  `X-Application-Origin: ftc-alliance-scout`, `Accept` and `User-Agent` with a
+  `TOA_TIMEOUT_MS` (5000 ms) timeout, and is logged in `ftc` as
+  `toa:event?season_key=<key>` or `toa:event/<event_key>/matches`. A network error,
+  timeout, non-2xx (429 included), unparseable or non-array body gives `null` with
+  nothing cached. TOA answers with `x-ratelimit-limit: 30`. `toaVideoUrl` accepts only
+  an `https:` URL that `youtubeId` accepts, with a time in `t` (else `start`) matching
+  `^\d+s?$`, and rebuilds it as `https://www.youtube.com/watch?v=<id>&t=<s>s`; `end`,
+  every other parameter and the fragment are dropped, and a missing or other time form
+  gives no TOA link. A played match pairs with the items of the same level and match
+  number (and series, for a playoff); the highest play wins, and it is used only when
+  its red and blue teams equal FTC's as sets. The key never appears in a cache key,
+  `calls`, a log line or a response.
+  The computed links need the optional `YOUTUBE_API_KEY` Worker secret (or `.dev.vars`
+  entry), and work with or without TOA; without the YouTube key no YouTube call is
+  made and every match TOA didn't link has `watchUrl: null`. They run only for the
+  matches still without a link, and only when one of those has an `actualStartTime`,
+  so when TOA links every played match no stream is resolved and no YouTube call is
+  made. `youtubeId`
   (in `ftc.js`, re-exported from `summary.js`) takes a video ID (exactly 11 of
   `[A-Za-z0-9_-]`) from a
   `youtube.com`, `www.youtube.com` or `m.youtube.com` `/watch?v=<id>` or `/live/<id>`
@@ -148,10 +188,10 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   in KV keep their links until the quota resets.
   KV writes a day: at most 2 per video seen live, so for example 25 events × up to 3
   started videos × 2 = 150, plus the walks' roughly 300, inside the free 1,000.
-  Each event request is its own Worker invocation and costs at most 33
-  subrequests on a cold cache: 3 for the events call, plus 9 for a completed
+  Each event request is its own Worker invocation and costs at most
+  39 subrequests on a cold cache: 3 for the events call, plus 9 for a completed
   event (matches, rankings, scores) or 12 for a live one (plus the schedule call),
-  plus at most 15 for stream-link resolution (5 per resolution, the Michigan
+  plus at most 6 for the two TOA calls, plus at most 15 for stream-link resolution (5 per resolution, the Michigan
   candidate included; a page's body is part of a hop already counted) and at most 3
   for the YouTube call. KV reads and writes are not counted in it (Cloudflare limits
   them separately); the YouTube records make at most 50 reads and 50 writes per
@@ -177,7 +217,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   status, time and each FTC call; `event` is the validated code on the event route
   and `null` otherwise), plus a `console.warn` for each 429 that names its upstream
   (`"YouTube API rate limited (429)"` for a `youtube/` path, `"Stream link rate
-  limited (429)"` for a `stream:` one, else `"FTC API rate limited (429)"`), one
+  limited (429)"` for a `stream:` one, `"TOA API rate limited (429)"` for a `toa:`
+  one, else `"FTC API rate limited (429)"`), one
   `{"msg":"YouTube quota exceeded (403)",route,path}` for each YouTube 403 whose body
   lists the reason `quotaExceeded` (its `ftc` entry gets `reason: "quotaExceeded"`),
   and two per
@@ -363,8 +404,10 @@ npm ci
 
 The app needs FTC API credentials in `.dev.vars` (`FTC_API_USERNAME`,
 `FTC_API_TOKEN`; see `.dev.vars.example`), the one local credentials file. It can
-also hold `ADMIN_PATH` and `YOUTUBE_API_KEY` (a YouTube Data API key for the
-per-match Watch links, off when empty).
+also hold `ADMIN_PATH`, `YOUTUBE_API_KEY` (a YouTube Data API key for the
+computed per-match Watch links, off when empty) and the optional `TOA_API_KEY` (The
+Orange Alliance API key for per-match video links, off when empty; see
+`.dev.vars.example`).
 `.dev.vars` is gitignored; when deployed, the Worker reads them from Worker
 secrets. `factory/bin/job` copies the main checkout's `.dev.vars` into each new
 factory worktree, or, if there is none, writes the two FTC keys from a legacy

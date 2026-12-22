@@ -10,3 +10,5 @@ CACHE_TTL_FINAL=86400
 ADMIN_PATH=
 # YouTube Data API key for the per-match Watch links; leave it empty to turn the links off.
 YOUTUBE_API_KEY=
+# The Orange Alliance API key for per-match video links; leave it empty to use only the computed links.
+TOA_API_KEY=
