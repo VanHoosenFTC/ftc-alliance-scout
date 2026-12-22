@@ -22,6 +22,13 @@ export const STREAM_PAGE_MAX_IDS = 10;
 const STREAM_CACHE_BASE = "https://ftc-alliance-scout.invalid/streams";
 // The only host whose HTML pages are read for YouTube links (FIRST in Michigan's stream pages)
 const STREAM_PAGE_HOST = "fimav.us";
+// The Orange Alliance API, for per-match video links; X-Application-Origin names this app
+export const TOA_BASE = "https://theorangealliance.org/api";
+export const TOA_ORIGIN = "ftc-alliance-scout";
+export const TOA_TIMEOUT_MS = 5000;
+// Cache keys of TOA results (the event key, the trimmed match list) live under the same reserved host
+const TOA_CACHE_BASE = "https://ftc-alliance-scout.invalid/toa";
+const TOA_EVENT_KEY = /^[A-Za-z0-9-]{1,40}$/;
 const REDIRECTS = [301, 302, 303, 307, 308];
 const YOUTUBE_HOSTS = ["youtube.com", "www.youtube.com", "m.youtube.com"];
 const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
@@ -65,6 +72,7 @@ export function config(env) {
     cacheTtlFinal: Number.parseInt(env.CACHE_TTL_FINAL ?? "86400", 10), // matches and rankings of ended events
     configured: Boolean(username && token),
     youtubeKey: env.YOUTUBE_API_KEY || "", // empty turns the per-match Watch links off
+    toaKey: env.TOA_API_KEY || "", // empty turns the TOA match videos off
   };
 }
 
@@ -83,6 +91,47 @@ export function youtubeId(value) {
     id = url.pathname.slice(1);
   }
   return id !== null && YOUTUBE_ID.test(id) ? id : null;
+}
+
+/** TOA's season key: the last two digits of the season and of the next year (2026 → "2627"). */
+export function toaSeasonKey(season) {
+  const two = (year) => String(year % 100).padStart(2, "0");
+  return two(season) + two(season + 1);
+}
+
+/**
+ * A TOA video_url rebuilt as https://www.youtube.com/watch?v=<id>&t=<seconds>s, or null. The value must be an https:
+ * URL youtubeId accepts, with a whole-seconds time in t (else start); every other parameter and the fragment are dropped.
+ */
+export function toaVideoUrl(value) {
+  const id = youtubeId(value);
+  if (!id || new URL(value).protocol !== "https:") return null;
+  const params = new URL(value).searchParams;
+  const time = params.get("t") ?? params.get("start");
+  if (time === null || !/^\d+s?$/.test(time)) return null;
+  return `https://www.youtube.com/watch?v=${id}&t=${Number.parseInt(time, 10)}s`;
+}
+
+/** The trimmed item of a TOA match with a valid video, or null: level, series and number come from its match_key. */
+function toaItem(match) {
+  const url = toaVideoUrl(match?.video_url);
+  if (!url || typeof match.match_key !== "string") return null;
+  let level, series, number;
+  const qual = /-Q(\d+)-(\d+)$/.exec(match.match_key);
+  const playoff = /-E(\d{3,})-(\d+)$/.exec(match.match_key);
+  if (qual) {
+    [level, series, number] = ["Qual", 0, Number(qual[1])];
+  } else if (playoff) {
+    [level, series, number] = ["Playoff", Number(playoff[1].slice(0, -2)), Number(playoff[1].slice(-2))];
+    if (match.tournament_level !== 200 + series) return null;
+  } else {
+    return null;
+  }
+  const play = Number((qual || playoff)[2]);
+  const teams = (side) => (Array.isArray(match.participants) ? match.participants : [])
+    .filter((p) => Math.floor(p?.station / 10) === side && /^\d+$/.test(p?.team_key))
+    .map((p) => Number(p.team_key));
+  return { level, series, number, play, red: teams(1), blue: teams(2), url };
 }
 
 // YouTube watch, embed and youtu.be links in page text; the ID must not run on into more ID characters
@@ -115,10 +164,11 @@ export function buildUrl(path, params = {}) {
  * put) before its first await and gives back what it didn't use. With fewer than 3 left a call skips the
  * cache and only fetches; with none left it throws ApiError 503. ftcGet.remaining() is the budget left.
  * ftcGet.videos(ids) is the YouTube videos.list call on the same budget, and ftcGet.resolveStream(url, opts)
- * follows a stream link's redirects to YouTube video IDs (see below).
+ * follows a stream link's redirects to YouTube video IDs (see below). ftcGet.toaMatches(season, code, opts) is an
+ * event's TOA matches with a video (see below).
  */
 export function createClient(env, ctx, calls) {
-  const { username, token, cacheTtl, cacheTtlFinal, configured, youtubeKey } = config(env);
+  const { username, token, cacheTtl, cacheTtlFinal, configured, youtubeKey, toaKey } = config(env);
   let used = 0; // subrequests made or reserved by this client
   async function ftcGet(path, params, opts = {}) {
     if (!configured) {
@@ -296,6 +346,82 @@ export function createClient(env, ctx, calls) {
       return { ids: [] }; // still redirecting after STREAM_MAX_HOPS fetches
     }
   };
+
+  /**
+   * The Orange Alliance matches of an FTC event that have a valid video, as trimmed items
+   * { level, series, number, play, red, blue, url }, or null: it never throws. null with no key. Two cached steps,
+   * each skipped (null) with fewer than 3 subrequests left: the TOA event key, found by first_event_code in the
+   * season's event list and cached as { key } (key null when no event or several match), for CACHE_TTL_FINAL once
+   * found, else CACHE_TTL_FINAL with opts.final, else CACHE_TTL; then that event's matches, cached trimmed for
+   * CACHE_TTL_FINAL with opts.final, else CACHE_TTL. A failed fetch or a bad body makes its step return null with
+   * nothing cached. The key never reaches a cache key or `calls`.
+   */
+  ftcGet.toaMatches = async (season, code, opts = {}) => {
+    if (!toaKey) return null;
+    const seasonKey = toaSeasonKey(season);
+    const upper = String(code).toUpperCase();
+    const mapping = await toaStep(
+      `${TOA_CACHE_BASE}/event?season=${season}&code=${encodeURIComponent(upper)}`,
+      `toa:event?season_key=${seasonKey}`,
+      `${TOA_BASE}/event?season_key=${seasonKey}`,
+      (data) => (data.key !== null || opts.final ? cacheTtlFinal : cacheTtl),
+      (events) => {
+        const found = events.filter((e) => e?.season_key === seasonKey
+          && typeof e.first_event_code === "string" && e.first_event_code.toUpperCase() === upper);
+        const key = found.length === 1 ? found[0].event_key : null;
+        return { key: typeof key === "string" && TOA_EVENT_KEY.test(key) ? key : null };
+      },
+    );
+    const key = mapping?.key;
+    if (typeof key !== "string" || !TOA_EVENT_KEY.test(key)) return null;
+    const items = await toaStep(
+      `${TOA_CACHE_BASE}/matches?event=${encodeURIComponent(key)}`,
+      `toa:event/${key}/matches`,
+      `${TOA_BASE}/event/${encodeURIComponent(key)}/matches`,
+      opts.final ? cacheTtlFinal : cacheTtl,
+      (matches) => matches.map(toaItem).filter(Boolean),
+    );
+    return Array.isArray(items) ? items.filter((item) => {
+      const url = toaVideoUrl(item?.url);
+      return url !== null && url === item.url;
+    }) : null;
+  };
+
+  /** One cached TOA GET reduced by trim(), on 3 reserved subrequests; null when skipped or on any failure. */
+  async function toaStep(cacheUrl, path, url, ttl, trim) {
+    if (MAX_OUTBOUND - used < 3) return null;
+    used += 3;
+    const entry = { path, cache: "miss", status: null, ms: 0 };
+    calls?.push(entry);
+    const started = Date.now();
+    try {
+      return await fetchCached(cacheUrl, ttl, entry, async () => trim(await fetchToa(url, entry)));
+    } catch {
+      return null; // network error, timeout, non-2xx or a bad body: no error text anywhere
+    } finally {
+      entry.ms = Date.now() - started;
+    }
+  }
+
+  async function fetchToa(url, entry) {
+    const resp = await fetch(url, {
+      signal: AbortSignal.timeout(TOA_TIMEOUT_MS),
+      headers: {
+        "X-TOA-Key": toaKey,
+        "X-Application-Origin": TOA_ORIGIN,
+        Accept: "application/json",
+        "User-Agent": "ftc-alliance-scout",
+      },
+    });
+    entry.status = resp.status;
+    if (!resp.ok) {
+      resp.body?.cancel().catch(() => {});
+      throw new Error(`TOA API error ${resp.status}`);
+    }
+    const data = JSON.parse(await resp.text());
+    if (!Array.isArray(data)) throw new Error("TOA API answered with no array");
+    return data;
+  }
 
   /** Up to STREAM_PAGE_MAX_BYTES of a response body as UTF-8 text; the rest is cancelled unread. "" on a read error. */
   async function readPage(resp) {

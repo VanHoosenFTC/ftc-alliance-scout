@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   API_BASE, ApiError, LIVE_RECHECK, MAX_OUTBOUND, STREAM_MAX_HOPS, STREAM_PAGE_MAX_BYTES, STREAM_PAGE_MAX_IDS, STREAM_TIMEOUT_MS,
-  SUPPORTED_SEASONS, YOUTUBE_MAX_IDS, YOUTUBE_VIDEOS, buildUrl, config, createClient, pageYoutubeIds,
+  SUPPORTED_SEASONS, TOA_BASE, TOA_ORIGIN, YOUTUBE_MAX_IDS, YOUTUBE_VIDEOS, buildUrl, config, createClient,
+  pageYoutubeIds, toaSeasonKey, toaVideoUrl,
 } from "../src/ftc.js";
 import { FIMAV_CMP_PAGE, FIMAV_WF_PAGE, FakeKV } from "./fixtures.js";
 
@@ -22,7 +23,8 @@ async function apiError(promise) {
 describe("config", () => {
   it("defaults season and cache TTL and parses them as integers", () => {
     expect(config({})).toEqual({ username: "", token: "", season: 2026, seasons: [2026, 2025, 2024], cacheTtl: 120,
-      cacheTtlFinal: 86400, configured: false, youtubeKey: "" });
+      cacheTtlFinal: 86400, configured: false, youtubeKey: "", toaKey: "" });
+    expect(config({ TOA_API_KEY: "toa" }).toaKey).toBe("toa");
     expect(config({ ...ENV, FTC_SEASON: "2025", CACHE_TTL: "0", CACHE_TTL_FINAL: "600" }))
       .toMatchObject({ season: 2025, seasons: [2026, 2025, 2024], cacheTtl: 0, cacheTtlFinal: 600, configured: true });
     expect(config({ FTC_API_USERNAME: "user", FTC_API_TOKEN: "" }).configured).toBe(false);
@@ -985,5 +987,227 @@ describe("fimav.us stream pages", () => {
       https://music.youtube.com/watch?v=${d} https://notyoutube.com/watch?v=${d} https://youtube.com/live/${d}`))
       .toEqual([a, b, c]);
     expect(pageYoutubeIds("")).toEqual([]);
+  });
+});
+
+describe("TOA match videos", () => {
+  const KEY = "SECRET_TOA_KEY";
+  const TOA = { ...ENV, TOA_API_KEY: KEY, CACHE_TTL_FINAL: "86400" };
+  const VID = "_T8k0-NZXe8";
+  const EVENT_LIST = `${TOA_BASE}/event?season_key=2627`;
+  const MATCH_LIST = `${TOA_BASE}/event/2627-FIM-SECMP2/matches`;
+  const EVENT_CACHE = "https://ftc-alliance-scout.invalid/toa/event?season=2026&code=USMISECMPWF";
+  const MATCH_CACHE = "https://ftc-alliance-scout.invalid/toa/matches?event=2627-FIM-SECMP2";
+  const EVENTS = [
+    { event_key: "2627-FIM-SECMP2", season_key: "2627", event_code: "SECMP2", first_event_code: "USMISECMPWF" },
+    { event_key: "2627-FIM-SECMP", season_key: "2627", event_code: "SECMP", first_event_code: "USMISECMP" },
+    { event_key: "2526-FIM-SECMP2", season_key: "2526", first_event_code: "USMISECMPWF" },
+    { event_key: "2627-A-DUP1", season_key: "2627", first_event_code: "USDUP" },
+    { event_key: "2627-A-DUP2", season_key: "2627", first_event_code: "usdup" },
+    { event_key: "bad key!", season_key: "2627", first_event_code: "USBAD" },
+    { event_key: "2627-NOCODE", season_key: "2627", first_event_code: null },
+  ];
+  const video = (t) => `https://www.youtube.com/watch?v=${VID}&t=${t}&end=${t + 120}`;
+  const toaMatch = (key, level, red, blue, url, play = 1) => ({ match_key: `2627-FIM-SECMP2-${key}-${play}`,
+    tournament_level: level, play_number: play, video_url: url,
+    participants: [...red.map((n, i) => ({ station: 11 + i, team_key: String(n) })),
+      ...blue.map((n, i) => ({ station: 21 + i, team_key: String(n) }))] });
+  const MATCHES_TOA = [
+    toaMatch("Q010", 1, [1, 2], [3, 4], video(22927)),
+    toaMatch("Q010", 1, [1, 2], [3, 4], video(23100), 2),
+    toaMatch("Q009", 1, [1, 2], [3, 4], null),
+    toaMatch("E101", 201, [5, 6], [7, 8], video(30000)),
+    toaMatch("E1001", 210, [5, 6], [7, 8], video(40000)),
+    toaMatch("E302", 205, [5, 6], [7, 8], video(50000)), // tournament_level disagrees with the series
+    toaMatch("X001", 1, [1, 2], [3, 4], video(1)),
+    toaMatch("E11", 201, [1, 2], [3, 4], video(2)), // fewer than 3 digits
+    { match_key: "2627-FIM-SECMP2-Q011-1", tournament_level: 1, video_url: video(60000),
+      participants: [{ station: 11, team_key: "1" }, { station: 31, team_key: "9" }, { station: 21, team_key: "frc3" },
+        null] },
+  ];
+
+  /** fetch answering each URL from routes (a Response or a function of the URL); returns the mock. */
+  function serve(routes) {
+    const fetch = vi.fn(async (url) => {
+      const route = routes[String(url)];
+      if (route === undefined) throw new Error(`unexpected ${url}`);
+      return typeof route === "function" ? route(url) : route.clone();
+    });
+    vi.stubGlobal("fetch", fetch);
+    return fetch;
+  }
+  const ok = () => serve({ [EVENT_LIST]: Response.json(EVENTS), [MATCH_LIST]: Response.json(MATCHES_TOA) });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("toaSeasonKey pairs the season's last two digits with the next year's", () => {
+    expect(toaSeasonKey(2026)).toBe("2627");
+    expect(toaSeasonKey(2025)).toBe("2526");
+    expect(toaSeasonKey(2024)).toBe("2425");
+    expect(toaSeasonKey(2099)).toBe("9900");
+    expect(toaSeasonKey(2005)).toBe("0506");
+  });
+
+  it("toaVideoUrl rebuilds watch?v=, youtu.be and /live/ URLs with t or start, dropping every other parameter", () => {
+    const want = (t) => `https://www.youtube.com/watch?v=${VID}&t=${t}s`;
+    expect(toaVideoUrl(`https://www.youtube.com/watch?v=${VID}&t=22927&end=23048`)).toBe(want(22927));
+    expect(toaVideoUrl(`https://youtube.com/watch?si=abc&v=${VID}&t=15s&feature=share#x`)).toBe(want(15));
+    expect(toaVideoUrl(`https://youtu.be/${VID}?t=7&si=abc`)).toBe(want(7));
+    expect(toaVideoUrl(`https://m.youtube.com/live/${VID}?start=90`)).toBe(want(90));
+    expect(toaVideoUrl(`https://www.youtube.com/watch?v=${VID}&t=0`)).toBe(want(0));
+  });
+
+  it("toaVideoUrl rejects http:, other hosts, bad IDs, a missing time and other time forms", () => {
+    for (const value of [
+      `http://www.youtube.com/watch?v=${VID}&t=5`,
+      `https://www.twitch.tv/watch?v=${VID}&t=5`,
+      `https://music.youtube.com/watch?v=${VID}&t=5`,
+      "https://www.youtube.com/watch?v=short&t=5",
+      `https://www.youtube.com/watch?v=${VID}`,
+      `https://www.youtube.com/watch?v=${VID}&end=5`,
+      `https://www.youtube.com/watch?v=${VID}&t=1m30s`,
+      `https://www.youtube.com/watch?v=${VID}&t=-5`,
+      `https://www.youtube.com/watch?v=${VID}&t=abc&start=5`,
+      `https://www.youtube.com/embed/${VID}?start=5`,
+      "not a url",
+      null,
+      42,
+    ]) {
+      expect(toaVideoUrl(value), String(value)).toBeNull();
+    }
+  });
+
+  it("no key: null with no fetch, no cache call and no calls entry", async () => {
+    const fetch = respond();
+    const match = vi.spyOn(caches.default, "match");
+    const calls = [];
+    const client = createClient(ENV, undefined, calls);
+    expect(await client.toaMatches(2026, "USMISECMPWF", { final: true })).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(match).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(client.remaining()).toBe(MAX_OUTBOUND);
+  });
+
+  it("maps the event by first_event_code and returns its trimmed matches with a valid video", async () => {
+    const fetch = ok();
+    const calls = [];
+    const client = createClient(TOA, undefined, calls);
+    const items = await client.toaMatches(2026, "usmisecmpwf", { final: true });
+    expect(items).toEqual([
+      { level: "Qual", series: 0, number: 10, play: 1, red: [1, 2], blue: [3, 4],
+        url: `https://www.youtube.com/watch?v=${VID}&t=22927s` },
+      { level: "Qual", series: 0, number: 10, play: 2, red: [1, 2], blue: [3, 4],
+        url: `https://www.youtube.com/watch?v=${VID}&t=23100s` },
+      { level: "Playoff", series: 1, number: 1, play: 1, red: [5, 6], blue: [7, 8],
+        url: `https://www.youtube.com/watch?v=${VID}&t=30000s` },
+      { level: "Playoff", series: 10, number: 1, play: 1, red: [5, 6], blue: [7, 8],
+        url: `https://www.youtube.com/watch?v=${VID}&t=40000s` },
+      { level: "Qual", series: 0, number: 11, play: 1, red: [1], blue: [],
+        url: `https://www.youtube.com/watch?v=${VID}&t=60000s` },
+    ]);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([EVENT_LIST, MATCH_LIST]);
+    for (const [, init] of fetch.mock.calls) {
+      expect(init.headers).toEqual({ "X-TOA-Key": KEY, "X-Application-Origin": TOA_ORIGIN, Accept: "application/json",
+        "User-Agent": "ftc-alliance-scout" });
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+    }
+    expect(caches.default.puts.map(([req]) => req.url)).toEqual([EVENT_CACHE, MATCH_CACHE]);
+    expect(await caches.default.puts[0][1].json()).toEqual({ key: "2627-FIM-SECMP2" });
+    expect(caches.default.puts.map(([, resp]) => resp.headers.get("X-Cache-Ttl"))).toEqual(["86400", "86400"]);
+    expect(calls.map(({ path, cache, status }) => ({ path, cache, status }))).toEqual([
+      { path: "toa:event?season_key=2627", cache: "miss", status: 200 },
+      { path: "toa:event/2627-FIM-SECMP2/matches", cache: "miss", status: 200 },
+    ]);
+    expect(JSON.stringify(calls)).not.toContain(KEY);
+    expect(caches.default.puts.some(([req]) => req.url.includes(KEY))).toBe(false);
+    expect(client.remaining()).toBe(MAX_OUTBOUND - 6);
+  });
+
+  it("a live event caches its found key for CACHE_TTL_FINAL and its matches for CACHE_TTL", async () => {
+    ok();
+    await createClient(TOA).toaMatches(2026, "USMISECMPWF", { final: false });
+    expect(caches.default.puts.map(([, resp]) => resp.headers.get("X-Cache-Ttl"))).toEqual(["86400", "120"]);
+  });
+
+  for (const [label, code] of [["no", "USNONE"], ["several", "USDUP"], ["a bad event_key on the", "USBAD"]]) {
+    it(`${label} matching event caches { key: null } and makes no matches call`, async () => {
+      const fetch = serve({ [EVENT_LIST]: Response.json(EVENTS) });
+      expect(await createClient(TOA).toaMatches(2026, code, { final: true })).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(caches.default.puts.map(([req]) => req.url))
+        .toEqual([`https://ftc-alliance-scout.invalid/toa/event?season=2026&code=${code}`]);
+      expect(await caches.default.puts[0][1].json()).toEqual({ key: null });
+      expect(caches.default.puts[0][1].headers.get("X-Cache-Ttl")).toBe("86400");
+    });
+  }
+
+  it("an unmapped live event caches { key: null } for CACHE_TTL", async () => {
+    serve({ [EVENT_LIST]: Response.json(EVENTS) });
+    expect(await createClient(TOA).toaMatches(2026, "USNONE")).toBeNull();
+    expect(caches.default.puts[0][1].headers.get("X-Cache-Ttl")).toBe("120");
+  });
+
+  it("a second request hits the cache on both steps with no fetch", async () => {
+    ok();
+    const first = await createClient(TOA).toaMatches(2026, "USMISECMPWF", { final: true });
+    const fetch = respond();
+    const calls = [];
+    const client = createClient(TOA, undefined, calls);
+    expect(await client.toaMatches(2026, "USMISECMPWF", { final: true })).toEqual(first);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(calls.map((c) => c.cache)).toEqual(["hit", "hit"]);
+    expect(client.remaining()).toBe(MAX_OUTBOUND - 2);
+  });
+
+  it("cached values are re-checked: a bad key or an invalid item URL is dropped", async () => {
+    const store = (url, data) => caches.default.store.set(url, new Response(JSON.stringify(data),
+      { headers: { "X-Cached-At": String(Date.now()), "X-Cache-Ttl": "600" } }));
+    store(EVENT_CACHE, { key: "bad key!" });
+    const fetch = respond();
+    expect(await createClient(TOA).toaMatches(2026, "USMISECMPWF")).toBeNull();
+    store(EVENT_CACHE, { key: "2627-FIM-SECMP2" });
+    const good = `https://www.youtube.com/watch?v=${VID}&t=5s`;
+    store(MATCH_CACHE, [{ level: "Qual", number: 1, url: good }, { level: "Qual", number: 2, url: "javascript:alert(1)" },
+      { level: "Qual", number: 3, url: `https://www.youtube.com/watch?v=${VID}&t=5&end=9` }, null,
+      { level: "Qual", number: 4, url: null }]);
+    expect(await createClient(TOA).toaMatches(2026, "USMISECMPWF")).toEqual([{ level: "Qual", number: 1, url: good }]);
+    store(MATCH_CACHE, { not: "an array" });
+    expect(await createClient(TOA).toaMatches(2026, "USMISECMPWF")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  for (const [label, answer] of [
+    ["400", () => Response.json({ _code: 400, _message: `The supplied API key was not found. ${KEY}` }, { status: 400 })],
+    ["429", () => new Response("slow down", { status: 429 })],
+    ["non-array body", () => Response.json({ events: [] })],
+    ["unparseable body", () => new Response("<html>")],
+    ["network error", () => { throw new TypeError("network down"); }],
+  ]) {
+    it(`a ${label} on either step gives null and caches nothing for that step`, async () => {
+      const calls = [];
+      serve({ [EVENT_LIST]: answer });
+      expect(await createClient(TOA, undefined, calls).toaMatches(2026, "USMISECMPWF")).toBeNull();
+      expect(caches.default.puts).toEqual([]);
+      serve({ [EVENT_LIST]: Response.json(EVENTS), [MATCH_LIST]: answer });
+      const client = createClient(TOA, undefined, calls);
+      expect(await client.toaMatches(2026, "USMISECMPWF")).toBeNull();
+      expect(caches.default.puts.map(([req]) => req.url)).toEqual([EVENT_CACHE]);
+      expect(client.remaining()).toBe(MAX_OUTBOUND - 5);
+      expect(JSON.stringify(calls)).not.toContain(KEY);
+    });
+  }
+
+  it("skips a step with fewer than 3 subrequests left", async () => {
+    const fetch = serve({ [API_BASE + "/x"]: () => Response.json({}), [EVENT_LIST]: Response.json(EVENTS) });
+    const short = createClient(TOA);
+    for (let i = 0; i < MAX_OUTBOUND - 2; i++) await short("x", undefined, { cache: false });
+    expect(await short.toaMatches(2026, "USMISECMPWF")).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(MAX_OUTBOUND - 2);
+    const mid = createClient(TOA);
+    for (let i = 0; i < MAX_OUTBOUND - 5; i++) await mid("x", undefined, { cache: false });
+    expect(await mid.toaMatches(2026, "USMISECMPWF")).toBeNull();
+    expect(fetch.mock.calls.at(-1)[0]).toBe(EVENT_LIST); // the mapping ran, the matches step was skipped
+    expect(mid.remaining()).toBe(2);
   });
 });
