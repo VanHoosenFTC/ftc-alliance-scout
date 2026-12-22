@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   DEFENSE_RATIO, DEFENSE_TARGET_SHARE, HISTORY_MIN_COL, WEAK_AUTO_RATIO, allianceSum, contribution, esc, fmtDates,
   fmtInt, fmtNum, fmtRecord, historyChart, historyLabel, isWebUrl, leftOutNote, matchTeams, niceStep, oprChart, ordinal,
-  pct, predictedScores, quote, seasonLabel, seasonNumbers, shown, strategyNotes, videoLinks,
+  GAME_NAMES, pct, predictedScores, quote, seasonLabel, seasonNumbers, seasonOptionLabel, shown, strategyNotes,
+  videoLinks,
 } from "../static/logic.js";
 
 const RED = { color: "red", name: "Red", slots: [0, 1] };
@@ -67,6 +68,17 @@ describe("formatters", () => {
   it("seasonLabel", () => {
     expect(seasonLabel(2026)).toBe("2026–27");
     expect(seasonLabel(2019)).toBe("2019–20");
+  });
+
+  it("seasonOptionLabel", () => {
+    expect(GAME_NAMES).toEqual({
+      2019: "SKYSTONE", 2020: "ULTIMATE GOAL", 2021: "FREIGHT FRENZY", 2022: "POWERPLAY", 2023: "CENTERSTAGE",
+      2024: "INTO THE DEEP", 2025: "DECODE", 2026: "BIOBUZZ",
+    });
+    expect(seasonOptionLabel(2026)).toBe("2026–27 · BIOBUZZ");
+    expect(seasonOptionLabel(2021)).toBe("2021–22 · FREIGHT FRENZY");
+    expect(seasonOptionLabel(2019)).toBe("2019–20 · SKYSTONE");
+    expect(seasonOptionLabel(2030)).toBe("2030–31");
   });
 
   it("ordinal", () => {

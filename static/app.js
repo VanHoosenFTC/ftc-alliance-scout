@@ -1,7 +1,7 @@
 // ftc-alliance-scout front end
 import {
   allianceSum, esc, fmtDates, fmtInt, fmtNum, fmtRecord, historyChart, isWebUrl, leftOutNote, matchTeams, oprChart,
-  ordinal, pct, predictedScores, seasonLabel, seasonNumbers, shown, strategyNotes, videoLinks,
+  ordinal, pct, predictedScores, seasonLabel, seasonNumbers, seasonOptionLabel, shown, strategyNotes, videoLinks,
 } from "./logic.js";
 
 const STORAGE_KEY = "ftcScout.team";
@@ -732,7 +732,7 @@ $("season-select").addEventListener("change", () => {
   try {
     const cfg = await api("/api/config");
     const select = $("season-select");
-    select.innerHTML = cfg.seasons.map((y) => `<option value="${y}">${seasonLabel(y)}</option>`).join("");
+    select.innerHTML = cfg.seasons.map((y) => `<option value="${y}">${seasonOptionLabel(y)}</option>`).join("");
     const stored = parseInt(localStorage.getItem(SEASON_KEY), 10);
     select.value = String(cfg.seasons.includes(stored) ? stored : cfg.season);
     select.hidden = false;
