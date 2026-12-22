@@ -45,33 +45,64 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   in order. When some played match has an `actualStartTime`, each `eventVideos` URL
   that isn't a YouTube URL (a redirector such as `https://fimav.us/live/2026/USMIMIQ2`),
   at most `STREAM_MAX_RESOLVE` (3, in `summary.js`) per event, in order, goes through
-  `ftcGet.resolveStream(url, { final })`. It needs the key, an http(s) URL and
-  `STREAM_MAX_HOPS + 2` (5) subrequests left (else `null` with no subrequest), reserves
+  `ftcGet.resolveStream(url, { final })`, which returns an array of IDs and never
+  `null`. It needs the key, an http(s) URL and
+  `STREAM_MAX_HOPS + 2` (5) subrequests left (else `[]` with no subrequest), reserves
   them and gives back what it didn't use. It follows at most `STREAM_MAX_HOPS` (3)
   redirects by hand (GET, `redirect: "manual"`, `AbortSignal.timeout(STREAM_TIMEOUT_MS)`,
-  3000 ms, only a `User-Agent` header: no credentials, key or cookies), never reads a
-  body, resolves each 301/302/303/307/308 `Location` against the current URL and stops
-  at the first YouTube one without fetching it; any other status, no `Location`, a
-  non-http(s) target, a network error or timeout, or too many hops gives `null`. It
-  never throws. The outcome, `null` included, is cached as only `{ "id": ... }` under
-  `https://ftc-alliance-scout.invalid/stream?url=<encoded url>` for `CACHE_TTL_FINAL`
+  3000 ms, only a `User-Agent` header: no credentials, key or cookies),
+  resolves each 301/302/303/307/308 `Location` against the current URL and stops
+  at the first YouTube one without fetching it (`[id]`). A fimav.us page: a hop that
+  answers 200 from the host exactly `fimav.us` with a `Content-Type` starting
+  `text/html` (any case) has its body read through its stream reader up to
+  `STREAM_PAGE_MAX_BYTES` (200,000 bytes, in `ftc.js`), then cancelled, decoded as
+  UTF-8, and searched by plain regex (`pageYoutubeIds`, no HTML parser or script) for
+  `youtube.com`/`www.youtube.com`/`m.youtube.com` `/watch?v=<id>` and `/embed/<id>`
+  links and `youtu.be/<id>` ones, where the ID isn't followed by another ID character
+  and passes the 11-character pattern; it returns them in page order without
+  duplicates, at most `STREAM_PAGE_MAX_IDS` (10), as an array with a non-enumerable
+  `page: true`. Every other body is cancelled unread, and any other status, no
+  `Location`, a non-http(s) target, a network error or timeout, or too many hops gives
+  `[]`. It never throws. The outcome, `[]` included, is cached as `{ "ids": [...] }`
+  (plus `"page": true` for IDs read from a page, so a cache hit keeps the flag) under
+  `https://ftc-alliance-scout.invalid/streams?url=<encoded url>` for `CACHE_TTL_FINAL`
   when the event is completed, else `CACHE_TTL`, and logged in `ftc` as
-  `stream:<url>` (`cache`, the last hop's `status`, `ms`). Nothing else from the
-  redirector reaches a response, and `videos` still holds the original URLs. The direct
-  and resolved IDs, in `eventVideos` order without duplicates, then go to
+  `stream:<url>` (`cache`, the last hop's `status`, `ms`); a cached value counts only
+  when `ids` is an array, keeping the entries that pass the ID pattern, at most 10. The
+  old `/stream?url=` entries are never read. Nothing else from the
+  redirector or page reaches a response, and `videos` still holds the original URLs.
+  Michigan candidate: after every `eventVideos` URL is handled, a Michigan event
+  (`stateprov` trimmed and uppercased is `MI`, or the code starts `USMI`, `isMichigan`)
+  with no ID found yet also resolves `fimavUrl(season, code)`,
+  `https://fimav.us/live/<season>/<code>`, unless it is already in `eventVideos` or
+  `STREAM_MAX_RESOLVE` resolutions were made (it counts as one). That gives division
+  events such as USMISECMPWF, which have no stream URL, Watch links. It depends on
+  FiM's current page format (YouTube links in the HTML of
+  `fimav.us/live/<season>/<code>`), so a format change silently means no links. A
+  non-Michigan event never requests a fimav.us URL. The direct,
+  resolved and page IDs, in `eventVideos` order (each resolution's IDs in place)
+  without duplicates, then go to
   `ftcGet.videos(ids)`, which makes one
-  `videos.list?part=liveStreamingDetails,contentDetails` call for up to 50 IDs. That
+  `videos.list?part=snippet,liveStreamingDetails,contentDetails` call for up to 50 IDs
+  (`snippet` costs no extra quota). That
   call shares the client's `MAX_OUTBOUND` counter (it needs 3 left, or it is skipped),
   is always cached under its URL without `key` (`CACHE_TTL_FINAL` once every returned
   stream has an `actualEndTime`, else `CACHE_TTL`), is logged in `ftc` as
-  `youtube/v3/videos?part=liveStreamingDetails%2CcontentDetails&id=...`, and never
+  `youtube/v3/videos?part=snippet%2CliveStreamingDetails%2CcontentDetails&id=...`, and never
   throws: any error, a bad body or a short budget gives `null` links and the route's
   usual response. `matchInstant` reads an `actualStartTime` with `Z` or an offset as given,
   and a zone-less one (what the FTC API sends) as wall-clock time in the event's IANA
   `timezone`, through `Intl` (no timezone, an invalid one or a bad time: no link).
-  `watchUrl` picks the first video, in `eventVideos` order, whose span (its
+  `streamSpans` copies each video's `snippet.title` (a string, else `null`) to its
+  span as `title`. `watchUrl` takes the videos, in that order, whose span (its
   `actualStartTime` to its `actualEndTime`, or to now while still live) holds the
-  match start, and links `https://www.youtube.com/watch?v=<id>&t=<s>s` with
+  match start. If the first came from a direct URL or a redirect, it wins. Otherwise
+  only the page-read videos holding it count: exactly one wins; among several, the
+  only one whose `title` contains the event's division name (ignoring case) wins, and
+  anything else gives `null`. The division name (`divisionName`) is the text after the
+  last `" - "` in the event's `name`, trimmed, and only when `divisionCode` is a
+  non-empty string, so a parent event such as USMISECMP has none. The chosen video
+  links `https://www.youtube.com/watch?v=<id>&t=<s>s` with
   `raw = floor((match − reference) / 1000)` and `s = max(0, raw − WATCH_LEAD_IN)`;
   `WATCH_LEAD_IN` is 10 seconds. The reference point is `actualStartTime`, except when
   YouTube left part of the livestream out of the recording: when the stream has an
@@ -100,8 +131,9 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   Each event request is its own Worker invocation and costs at most 33
   subrequests on a cold cache: 3 for the events call, plus 9 for a completed
   event (matches, rankings, scores) or 12 for a live one (plus the schedule call),
-  plus at most 15 for stream-link resolution (5 per resolution) and at most 3 for
-  the YouTube call.
+  plus at most 15 for stream-link resolution (5 per resolution, the Michigan
+  candidate included; a page's body is part of a hop already counted) and at most 3
+  for the YouTube call.
   `/api/config` returns `{ season, seasons, configured }`: `seasons` is
   `SUPPORTED_SEASONS` (`[2026, 2025, 2024]`, defined in `src/ftc.js`) plus
   `FTC_SEASON` if it is missing, newest first. Every `/api/*` route returns 400
