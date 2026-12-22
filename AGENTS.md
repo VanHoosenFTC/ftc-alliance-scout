@@ -23,9 +23,11 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   the other alliance's foul points; the walk's `eventOprs` uses the same helper), the team's
   match results, and `autoOpr`/`teleopOpr` from the same least squares over the
   qualification score details (`{season}/scores/{code}/qual`,
-  `autoPoints`/`teleopPoints`, penalties excluded). `handle()` checks `:code`
-  against `^[A-Za-z0-9]{1,16}$` (400 `Invalid event code.` before any FTC call,
-  after the season check), then `teamEvent` looks it up, ignoring case, in the
+  `autoPoints`/`teleopPoints`, penalties excluded). `handle()` decodes `:code` once
+  and checks it against `^[A-Za-z0-9][A-Za-z0-9 ._!-]{0,31}$` (older seasons' codes
+  such as `63704589465.2619`, `PACHAMP1ALLEGHENY` or `BC Champs1`; 400 `Invalid event code.`
+  for anything else or a malformed escape, before any FTC call, after the season
+  check), then `teamEvent` looks it up, ignoring case, in the
   team's own `{season}/events?teamNumber=n` list (the summary's call and cache
   key) and uses that event's code, dates and status upstream; a code the team
   isn't listed at is a 404. An upcoming event makes no further calls. A live event also calls
@@ -375,7 +377,11 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   season picker (`#season-select`, filled from `/api/config`'s `seasons`) saves its
   choice under the localStorage key `ftcScout.season` (next to `ftcScout.team`);
   `teamPath()` adds `?season=` to every team request (not search), and changing it
-  reloads the current view. A top nav in the header has "My team" (the saved
+  reloads the current view. `teamInfo` (in `/api/team/:n` and the summary) turns
+  the FTC API's 400 "Team number N was not found", or an empty team list, into a 404
+  `Team N has no 2019–20 season.`; on that 404 the team view's error view reads "No
+  season for this team" and "Pick another season above.", with no Retry, and keeps
+  the nav and "Change team". A top nav in the header has "My team" (the saved
   team's page, or the picker) and "Alliance builder". Directly under the team
   view's stats cards, `oprRank` shows as "npOPR rank #167 of 6,236 teams · top 3% · best npOPR 98.3"
   (numbers formatted with `toLocaleString("en-US")`), and nothing when it is `null`;
