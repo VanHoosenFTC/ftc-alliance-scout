@@ -33,7 +33,19 @@ const ROUTES = [
   ["/api/team/:n/event/:code", /^\/api\/team\/(\d+)\/event\/([^/]+)$/],
 ];
 
-const EVENT_CODE = /^[A-Za-z0-9]{1,16}$/;
+// Up to 32 characters, starting with a letter or digit: older seasons' codes use dots, spaces, "_", "-" and "!"
+const EVENT_CODE = /^[A-Za-z0-9][A-Za-z0-9 ._!-]{0,31}$/;
+
+/** The decoded event code of a raw path segment when it is valid, else null (a malformed escape too). */
+function validCode(raw) {
+  let code;
+  try {
+    code = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  return EVENT_CODE.test(code) ? code : null;
+}
 
 /** The route pattern, team number and raw event code for a pathname; route is null when nothing matches. */
 function matchRoute(path) {
@@ -55,7 +67,10 @@ async function handle(url, env, ctx, calls, route, team, code) {
     return json(400, { error: `Unsupported season: must be one of ${cfg.seasons.join(", ")}.` });
   }
 
-  if (code !== null && !EVENT_CODE.test(code)) return json(400, { error: "Invalid event code." });
+  if (code !== null) {
+    code = validCode(code);
+    if (code === null) return json(400, { error: "Invalid event code." });
+  }
 
   if (route === "/api/config") {
     return json(200, { season: cfg.season, seasons: cfg.seasons, configured: cfg.configured });
@@ -171,7 +186,7 @@ export default {
     console.log(JSON.stringify({
       route: name,
       team,
-      event: code !== null && EVENT_CODE.test(code) ? code : null,
+      event: code !== null ? validCode(code) : null,
       status: response.status,
       totalMs: Date.now() - started,
       ftc: calls,

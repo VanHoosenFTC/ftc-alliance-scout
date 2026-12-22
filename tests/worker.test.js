@@ -144,7 +144,7 @@ describe("handler", () => {
     serveUpstream(fakeApi({ teams: [] }));
     const { status, body } = await get("/api/team/42");
     expect(status).toBe(404);
-    expect(JSON.parse(body).error).toContain("not registered");
+    expect(JSON.parse(body)).toEqual({ error: "Team 42 has no 2026–27 season." });
   });
 
   it("unexpected error is 500", async () => {
@@ -359,7 +359,8 @@ describe("event route", () => {
     const fetch = noUpstream();
     const match = vi.spyOn(caches.default, "match");
     const put = vi.spyOn(caches.default, "put");
-    for (const code of ["BAD-CODE", "ABCDEFGHIJKLMNOPQ", "%252E%252E", "..%2Fteams", "US%20MI", "U.S", "%C3%A9"]) {
+    for (const code of ["BAD/CODE".replace("/", "%2F"), `A${"B".repeat(32)}`, "%252E%252E", "..%2Fteams", ".US", "%20US",
+      "-US", "US%3Fx", "US%23x", "US%25", "US%", "US%E0%A4%A", "%C3%A9", "US'S", "US(KO", "RU%D0%9C"]) {
       const { status, ctype, body } = await get(`/api/team/1/event/${code}`);
       expect(status).toBe(400);
       expect(ctype).toBe("application/json");
@@ -376,11 +377,31 @@ describe("event route", () => {
     expect(put).not.toHaveBeenCalled();
   });
 
-  it("a 16-character code is valid", async () => {
-    const fetch = serveUpstream(fakeApi());
-    const { status } = await get("/api/team/1/event/ABCDEFGHIJKLMNOP");
-    expect(status).toBe(404);
-    expect(fetch).toHaveBeenCalledTimes(1);
+  it("a code of up to 32 characters with dots, spaces, _, - or ! is valid and decoded once", async () => {
+    for (const [raw, code] of [["ABCDEFGHIJKLMNOP", "ABCDEFGHIJKLMNOP"], ["63704589465.2619", "63704589465.2619"],
+      ["PACHAMP1ALLEGHENY", "PACHAMP1ALLEGHENY"], ["BC%20Champs1", "BC Champs1"], ["2019INLT!", "2019INLT!"],
+      ["MN_EA_111619", "MN_EA_111619"], ["ROMSKCM20-5", "ROMSKCM20-5"], ["%41BC", "ABC"], [`A${"B".repeat(31)}`,
+        `A${"B".repeat(31)}`]]) {
+      const fetch = serveUpstream(fakeApi());
+      const { status, body } = await get(`/api/team/1/event/${raw}`);
+      expect(status).toBe(404);
+      expect(JSON.parse(body)).toEqual({ error: `Team 1 is not listed at event ${code} in the 2026 season.` });
+      // only the events call, which the Cache API answers after the first code
+      for (const [url] of fetch.mock.calls) expect(url).toBe(`${API_BASE}/2026/events?teamNumber=1`);
+    }
+  });
+
+  it("a listed 2019 code with a dot or a space is served, with the listed code upstream", async () => {
+    for (const [raw, code, n] of [["63704589465.2619", "63704589465.2619", 1], ["bc%20champs1", "BC Champs1", 2]]) {
+      const fetch = serveUpstream(fakeApi({ events: [{ ...EVENT_PAST, code }] }));
+      const { status, body } = await get(`/api/team/${n}/event/${raw}?season=2019`);
+      expect(status).toBe(200);
+      expect(JSON.parse(body)).toMatchObject({ code, status: "completed" });
+      expect(JSON.parse(body).record).not.toBeNull();
+      expect(fetch.mock.calls.slice(1).map(([url]) => new URL(url).pathname)).toEqual(
+        ["matches", "rankings"].map((k) => `/v2.0/2019/${k}/${encodeURI(code)}`)
+          .concat(`/v2.0/2019/scores/${encodeURI(code)}/qual`));
+    }
   });
 
   it("sends ?season= on every upstream path, and an unsupported season is a 400 first", async () => {
@@ -392,8 +413,8 @@ describe("event route", () => {
 
     fetch = noUpstream();
     for (const [path, error] of [["/api/team/1/event/USMIQ1?season=1999", "Unsupported season: must be one of 2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019."],
-      ["/api/team/1/event/BAD-CODE?season=1999", "Unsupported season: must be one of 2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019."],
-      ["/api/team/1/event/BAD-CODE?season=x", "Invalid season: must be a number."]]) {
+      ["/api/team/1/event/BAD%2FCODE?season=1999", "Unsupported season: must be one of 2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019."],
+      ["/api/team/1/event/BAD%2FCODE?season=x", "Invalid season: must be a number."]]) {
       const r = await get(path);
       expect(r.status).toBe(400);
       expect(JSON.parse(r.body)).toEqual({ error });
@@ -476,8 +497,9 @@ describe("request log", () => {
     serveUpstream(fakeApi());
     await get("/api/team/1/event/USMIQ1");
     await get("/api/team/1/event/usmiq1");
-    await get("/api/team/1/event/BAD-CODE");
-    await get("/api/team/1/event/ABCDEFGHIJKLMNOPQ");
+    await get("/api/team/1/event/BAD%2FCODE");
+    await get("/api/team/1/event/US%E0%A4%A");
+    await get("/api/team/1/event/US%20MI");
     const lines = logLines();
     for (const l of lines) {
       expect(Object.keys(l).sort()).toEqual(["event", "ftc", "rateLimited", "route", "status", "team", "totalMs"]);
@@ -487,13 +509,14 @@ describe("request log", () => {
       ["/api/team/:n/event/:code", 1, "usmiq1", 200],
       ["/api/team/:n/event/:code", 1, null, 400],
       ["/api/team/:n/event/:code", 1, null, 400],
+      ["/api/team/:n/event/:code", 1, "US MI", 404],
     ]);
     expect(lines[0].ftc.map((c) => c.path)).toEqual(["2026/events?teamNumber=1", "2026/matches/USMIQ1",
       "2026/rankings/USMIQ1", "2026/scores/USMIQ1/qual"]);
     expect(lines[1].ftc.map((c) => c.path)).toEqual(["2026/events?teamNumber=1", "2026/matches/USMIQ1",
       "2026/rankings/USMIQ1", "2026/scores/USMIQ1/qual"]);
-    expect(lines.slice(2).map((l) => l.ftc)).toEqual([[], []]);
-    expect(JSON.stringify(lines)).not.toContain("BAD-CODE");
+    expect(lines.slice(2, 4).map((l) => l.ftc)).toEqual([[], []]);
+    expect(JSON.stringify(lines)).not.toContain("BAD");
   });
 
   it("logs an unexpected error as 500", async () => {
