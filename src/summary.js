@@ -123,6 +123,92 @@ export function eventVideos(ev) {
   return videos;
 }
 
+// Seconds a Watch link starts before the match's actualStartTime
+export const WATCH_LEAD_IN = 10;
+const YOUTUBE_HOSTS = ["youtube.com", "www.youtube.com", "m.youtube.com"];
+const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
+
+/** The YouTube video ID of a stream URL (watch?v=, /live/ or youtu.be/), or null for anything else. */
+export function youtubeId(value) {
+  if (typeof value !== "string" || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol)) return null;
+  let id = null;
+  if (YOUTUBE_HOSTS.includes(url.hostname)) {
+    if (url.pathname === "/watch") id = url.searchParams.get("v");
+    else if (url.pathname.startsWith("/live/")) id = url.pathname.slice("/live/".length);
+  } else if (url.hostname === "youtu.be") {
+    id = url.pathname.slice(1);
+  }
+  return id !== null && YOUTUBE_ID.test(id) ? id : null;
+}
+
+/** The event's YouTube video IDs, in eventVideos order, without duplicates. */
+export function eventYoutubeIds(ev) {
+  return [...new Set(eventVideos(ev).map(youtubeId).filter(Boolean))];
+}
+
+/** Milliseconds the wall clock in timeZone is ahead of UTC at the instant ms. */
+function zoneOffset(ms, timeZone) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
+    hour: "numeric", minute: "numeric", second: "numeric",
+  }).formatToParts(ms).map((p) => [p.type, Number(p.value)]));
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second)
+    - Math.floor(ms / 1000) * 1000;
+}
+
+/**
+ * A match time as epoch milliseconds: with Z or an offset as given, else as wall-clock time in timeZone (the
+ * event's IANA zone). null when the time or zone is missing or invalid.
+ */
+export function matchInstant(time, timeZone) {
+  const m = typeof time === "string"
+    && /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/.exec(time);
+  if (!m) return null;
+  if (m[8]) {
+    const ms = Date.parse(time);
+    return Number.isNaN(ms) ? null : ms;
+  }
+  const [y, mo, d, h, mi, sec = 0] = m.slice(1, 7).map((x) => Number(x ?? 0));
+  const wall = Date.UTC(y, mo - 1, d, h, mi, sec, m[7] ? Math.floor(Number(m[7]) * 1000) : 0);
+  const check = new Date(wall);
+  if (check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d || check.getUTCHours() !== h) return null;
+  if (typeof timeZone !== "string" || !timeZone) return null;
+  try {
+    // the offset at the first guess can be off by a DST change; the second pass corrects it
+    const guess = wall - zoneOffset(wall, timeZone);
+    return wall - zoneOffset(guess, timeZone);
+  } catch {
+    return null; // not a time zone Intl knows
+  }
+}
+
+/**
+ * The Watch link for a match starting at matchMs: the first stream (in order) whose span holds it, opened
+ * WATCH_LEAD_IN seconds early. streams are { id, start, end } in epoch ms; a null end is still live until now.
+ */
+export function watchUrl(matchMs, streams, now = Date.now()) {
+  if (matchMs === null) return null;
+  const stream = streams.find((s) => s.start <= matchMs && matchMs <= (s.end ?? now));
+  if (!stream) return null;
+  const offset = Math.max(0, Math.floor((matchMs - stream.start) / 1000) - WATCH_LEAD_IN);
+  return `https://www.youtube.com/watch?v=${stream.id}&t=${offset}s`;
+}
+
+/** The streams of videos.list items for ids, in ids order; items without an actualStartTime are left out. */
+function streamSpans(items, ids) {
+  const spans = [];
+  for (const item of items) {
+    const details = item?.liveStreamingDetails || {};
+    const start = Date.parse(details.actualStartTime);
+    if (!ids.includes(item?.id) || Number.isNaN(start)) continue;
+    const end = details.actualEndTime ? Date.parse(details.actualEndTime) : null;
+    spans.push({ id: item.id, start, end: Number.isNaN(end) ? null : end });
+  }
+  return spans.sort((x, y) => ids.indexOf(x.id) - ids.indexOf(y.id));
+}
+
 /** The event's detail fields and status: how the summary lists each event. */
 function eventDetails(ev, status) {
   return {
@@ -172,6 +258,7 @@ export async function eventSummary(api, season, ev, team, today) {
   // and the per-match results the team page lists under each event
   let w = 0, l = 0, t = 0;
   const played = [];
+  const starts = new Map(); // played entry → the match's actualStartTime, for its Watch link
   for (const m of scored) {
     const red = allianceTeams(m, "red"), blue = allianceTeams(m, "blue");
     let alliance, own, other, mine, theirs;
@@ -193,7 +280,7 @@ export async function eventSummary(api, season, ev, team, today) {
       t += 1;
       result = "T";
     }
-    played.push({
+    const entry = {
       name: m.description || `Match ${m.matchNumber ?? "None"}`,
       level: isQual(m) ? "Qual" : "Playoff",
       alliance,
@@ -202,7 +289,10 @@ export async function eventSummary(api, season, ev, team, today) {
       redScore: m.scoreRedFinal,
       blueScore: m.scoreBlueFinal,
       result,
-    });
+      watchUrl: null,
+    };
+    played.push(entry);
+    starts.set(entry, m.actualStartTime);
   }
   out.matchesPlayed = w + l + t;
   out.record = { wins: w, losses: l, ties: t };
@@ -289,6 +379,16 @@ export async function eventSummary(api, season, ev, team, today) {
       });
     }
     out.upcomingMatches = upcoming.sort((x, y) => x.matchNumber - y.matchNumber);
+  }
+
+  // Watch links: one YouTube call for the stream times, only when some played match has a start time
+  const ids = eventYoutubeIds(ev);
+  if (ids.length && [...starts.values()].some(Boolean)) {
+    const items = await api.videos(ids);
+    if (items) {
+      const streams = streamSpans(items, ids);
+      for (const [entry, time] of starts) entry.watchUrl = watchUrl(matchInstant(time, ev.timezone), streams);
+    }
   }
   return out;
 }

@@ -1,6 +1,10 @@
 // FTC Events API client: Basic auth stays in the Worker, responses go through the Cache API.
 
 export const API_BASE = "https://ftc-api.firstinspires.org/v2.0";
+// YouTube Data API videos.list, for the start and end times of event streams
+export const YOUTUBE_VIDEOS = "https://www.googleapis.com/youtube/v3/videos";
+// Most video IDs one videos.list call accepts
+export const YOUTUBE_MAX_IDS = 50;
 // Subrequests allowed per invocation (free-plan limit): every upstream fetch and every Cache API
 // call (match, put, delete) counts, and each createClient client enforces it
 export const MAX_OUTBOUND = 50;
@@ -26,6 +30,7 @@ export function config(env) {
     cacheTtl: Number.parseInt(env.CACHE_TTL ?? "120", 10),
     cacheTtlFinal: Number.parseInt(env.CACHE_TTL_FINAL ?? "86400", 10), // matches and rankings of ended events
     configured: Boolean(username && token),
+    youtubeKey: env.YOUTUBE_API_KEY || "", // empty turns the per-match Watch links off
   };
 }
 
@@ -43,9 +48,10 @@ export function buildUrl(path, params = {}) {
  * The client makes at most MAX_OUTBOUND subrequests: a cached call reserves its worst case (match, fetch,
  * put) before its first await and gives back what it didn't use. With fewer than 3 left a call skips the
  * cache and only fetches; with none left it throws ApiError 503. ftcGet.remaining() is the budget left.
+ * ftcGet.videos(ids) is the YouTube videos.list call on the same budget (see below).
  */
 export function createClient(env, ctx, calls) {
-  const { username, token, cacheTtl, cacheTtlFinal, configured } = config(env);
+  const { username, token, cacheTtl, cacheTtlFinal, configured, youtubeKey } = config(env);
   let used = 0; // subrequests made or reserved by this client
   async function ftcGet(path, params, opts = {}) {
     if (!configured) {
@@ -65,16 +71,44 @@ export function createClient(env, ctx, calls) {
     const started = Date.now();
     try {
       if (!cached) return await fetchUpstream(url, entry);
-      return await fetchCached(url, opts.final ? cacheTtlFinal : cacheTtl, entry);
+      return await fetchCached(url, opts.final ? cacheTtlFinal : cacheTtl, entry, () => fetchUpstream(url, entry));
     } finally {
       entry.ms = Date.now() - started;
     }
   }
   ftcGet.remaining = () => MAX_OUTBOUND - used;
+
+  /**
+   * The videos.list items (liveStreamingDetails) for up to YOUTUBE_MAX_IDS video IDs, or null with no key, no
+   * IDs, fewer than 3 subrequests left or any failure: it never throws. Always cached, under the URL without
+   * the key, for CACHE_TTL_FINAL once every returned stream has ended, else CACHE_TTL. The key never reaches
+   * the cache key or `calls`.
+   */
+  ftcGet.videos = async (ids) => {
+    if (!youtubeKey || !ids.length || MAX_OUTBOUND - used < 3) return null;
+    used += 3;
+    const query = new URLSearchParams({ part: "liveStreamingDetails", id: ids.slice(0, YOUTUBE_MAX_IDS).join(",") });
+    const keyUrl = `${YOUTUBE_VIDEOS}?${query}`;
+    const entry = { path: keyUrl.slice("https://www.googleapis.com/".length), cache: "miss", status: null, ms: 0 };
+    calls?.push(entry);
+    const started = Date.now();
+    const ended = (data) => Array.isArray(data?.items) && data.items.length > 0
+      && data.items.every((item) => item?.liveStreamingDetails?.actualEndTime);
+    try {
+      const data = await fetchCached(keyUrl, (d) => (ended(d) ? cacheTtlFinal : cacheTtl), entry,
+        () => fetchYoutube(`${keyUrl}&key=${encodeURIComponent(youtubeKey)}`, entry));
+      return Array.isArray(data?.items) ? data.items : [];
+    } catch {
+      return null; // network error, non-2xx or a bad body: no Watch links, and no error text anywhere
+    } finally {
+      entry.ms = Date.now() - started;
+    }
+  };
   return ftcGet;
 
-  async function fetchCached(url, ttl, entry) {
-    const key = new Request(url); // no auth header: credentials never reach the cache
+  /** Cached GET: url is the cache key, load() fetches on a miss; ttl is seconds, or a function of the data. */
+  async function fetchCached(url, ttl, entry, load) {
+    const key = new Request(url); // no auth header or API key: credentials never reach the cache
     const cache = caches.default;
 
     const now = Date.now();
@@ -89,11 +123,12 @@ export function createClient(env, ctx, calls) {
 
     let data;
     try {
-      data = await fetchUpstream(url, entry);
+      data = await load();
     } catch (e) {
       used -= 1; // no put
       throw e;
     }
+    if (typeof ttl === "function") ttl = ttl(data);
     const stored = new Response(JSON.stringify(data), {
       headers: {
         "Content-Type": "application/json",
@@ -131,5 +166,12 @@ export function createClient(env, ctx, calls) {
       throw new ApiError(resp.status, `FTC API error ${resp.status}: ${body.slice(0, 300)}`);
     }
     return body.trim() ? JSON.parse(body) : {};
+  }
+
+  async function fetchYoutube(url, entry) {
+    const resp = await fetch(url, { headers: { Accept: "application/json", "User-Agent": "ftc-alliance-scout" } });
+    entry.status = resp.status;
+    if (!resp.ok) throw new Error(`YouTube API error ${resp.status}`);
+    return JSON.parse(await resp.text());
   }
 }

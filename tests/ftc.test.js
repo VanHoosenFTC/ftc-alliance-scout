@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { API_BASE, ApiError, MAX_OUTBOUND, SUPPORTED_SEASONS, buildUrl, config, createClient } from "../src/ftc.js";
+import {
+  API_BASE, ApiError, MAX_OUTBOUND, SUPPORTED_SEASONS, YOUTUBE_MAX_IDS, YOUTUBE_VIDEOS, buildUrl, config, createClient,
+} from "../src/ftc.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
 
@@ -18,7 +20,7 @@ async function apiError(promise) {
 describe("config", () => {
   it("defaults season and cache TTL and parses them as integers", () => {
     expect(config({})).toEqual({ username: "", token: "", season: 2026, seasons: [2026, 2025, 2024], cacheTtl: 120,
-      cacheTtlFinal: 86400, configured: false });
+      cacheTtlFinal: 86400, configured: false, youtubeKey: "" });
     expect(config({ ...ENV, FTC_SEASON: "2025", CACHE_TTL: "0", CACHE_TTL_FINAL: "600" }))
       .toMatchObject({ season: 2025, seasons: [2026, 2025, 2024], cacheTtl: 0, cacheTtlFinal: 600, configured: true });
     expect(config({ FTC_API_USERNAME: "user", FTC_API_TOKEN: "" }).configured).toBe(false);
@@ -360,5 +362,113 @@ describe("subrequest budget", () => {
     await a("2026/events");
     expect(a.remaining()).toBe(47);
     expect(createClient(ENV).remaining()).toBe(50);
+  });
+});
+
+describe("YouTube videos call", () => {
+  const KEY = "SECRET_YT_KEY";
+  const YT = { ...ENV, YOUTUBE_API_KEY: KEY, CACHE_TTL_FINAL: "86400" };
+  const ENDED = { id: "abcDEF123_-", liveStreamingDetails: {
+    actualStartTime: "2026-11-01T13:00:00Z", actualEndTime: "2026-11-01T22:00:00Z" } };
+  const LIVE = { id: "zyxWVU98765", liveStreamingDetails: { actualStartTime: "2026-11-01T13:00:00Z" } };
+  const keyUrl = (ids) => `${YOUTUBE_VIDEOS}?part=liveStreamingDetails&id=${ids.map(encodeURIComponent).join("%2C")}`;
+  const ttlOf = (i = 0) => caches.default.puts[i][1].headers.get("X-Cache-Ttl");
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("no key: no fetch, no cache call and null", async () => {
+    const fetch = respond();
+    const match = vi.spyOn(caches.default, "match");
+    const calls = [];
+    const client = createClient(ENV, undefined, calls);
+    expect(await client.videos([ENDED.id])).toBeNull();
+    expect(await createClient(YT).videos([])).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(match).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(client.remaining()).toBe(MAX_OUTBOUND);
+  });
+
+  it("makes one GET with part, the comma-joined IDs and the key, and returns the items", async () => {
+    const fetch = respond(Response.json({ items: [ENDED, LIVE] }));
+    const ids = [ENDED.id, LIVE.id];
+    expect(await createClient(YT).videos(ids)).toEqual([ENDED, LIVE]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const url = new URL(fetch.mock.calls[0][0]);
+    expect(`${url.origin}${url.pathname}`).toBe(YOUTUBE_VIDEOS);
+    expect(Object.fromEntries(url.searchParams)).toEqual({ part: "liveStreamingDetails", id: ids.join(","), key: KEY });
+    expect(fetch.mock.calls[0][1].headers).not.toHaveProperty("Authorization");
+  });
+
+  it("sends at most 50 IDs", async () => {
+    const fetch = respond(Response.json({ items: [] }));
+    const ids = Array.from({ length: 60 }, (_, i) => `video${String(i).padStart(6, "0")}`);
+    expect(await createClient(YT).videos(ids)).toEqual([]);
+    expect(new URL(fetch.mock.calls[0][0]).searchParams.get("id").split(",")).toEqual(ids.slice(0, YOUTUBE_MAX_IDS));
+  });
+
+  it("caching: the cache key and calls path have no key=; CACHE_TTL_FINAL when every stream has ended", async () => {
+    const fetch = respond(Response.json({ items: [ENDED] }));
+    const calls = [];
+    const client = createClient(YT, undefined, calls);
+    await client.videos([ENDED.id]);
+    expect(caches.default.puts.map(([req]) => req.url)).toEqual([keyUrl([ENDED.id])]);
+    expect(ttlOf()).toBe("86400");
+    expect(calls).toEqual([{ path: `youtube/v3/videos?part=liveStreamingDetails&id=${ENDED.id}`, cache: "miss",
+      status: 200, ms: expect.any(Number) }]);
+    expect(client.remaining()).toBe(MAX_OUTBOUND - 3);
+    // a second request is a cache hit: no fetch, 1 subrequest
+    const again = [];
+    const second = createClient(YT, undefined, again);
+    expect(await second.videos([ENDED.id])).toEqual([ENDED]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(again[0].cache).toBe("hit");
+    expect(second.remaining()).toBe(MAX_OUTBOUND - 1);
+    for (const text of [...calls, ...again].map((c) => c.path).concat(caches.default.puts.map(([req]) => req.url))) {
+      expect(text).not.toContain("key=");
+      expect(text).not.toContain(KEY);
+    }
+  });
+
+  it("a still-live stream, or no items at all, is cached for CACHE_TTL", async () => {
+    respond(Response.json({ items: [ENDED, LIVE] }), Response.json({}));
+    const client = createClient(YT);
+    expect(await client.videos([ENDED.id, LIVE.id])).toEqual([ENDED, LIVE]);
+    expect(ttlOf(0)).toBe("120");
+    expect(await client.videos(["nothing1234"])).toEqual([]);
+    expect(ttlOf(1)).toBe("120");
+  });
+
+  for (const [label, failure] of [
+    ["non-2xx", () => new Response(`quota for ${KEY}`, { status: 403 })],
+    ["500", () => new Response("boom", { status: 500 })],
+    ["network throw", () => { throw new TypeError(`no route to ${KEY}`); }],
+    ["unparseable body", () => new Response("<html>")],
+  ]) {
+    it(`a YouTube API error (${label}) gives null, caches nothing and never throws`, async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => failure()));
+      const calls = [];
+      const client = createClient(YT, undefined, calls);
+      expect(await client.videos([ENDED.id])).toBeNull();
+      expect(caches.default.puts).toEqual([]);
+      expect(client.remaining()).toBe(MAX_OUTBOUND - 2); // match and fetch, no put
+      expect(JSON.stringify(calls)).not.toContain(KEY);
+    });
+  }
+
+  it("a budget too short for the call: no fetch and null; it shares remaining() with ftcGet", async () => {
+    const fetch = vi.fn(async () => Response.json({ items: [] }));
+    vi.stubGlobal("fetch", fetch);
+    const client = createClient(YT);
+    for (let i = 0; i < 48; i++) await client(`2026/events/${i}`, undefined, { cache: false });
+    expect(client.remaining()).toBe(2);
+    expect(await client.videos([ENDED.id])).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(48);
+    expect(client.remaining()).toBe(2);
+  });
+
+  it("works without FTC credentials", async () => {
+    respond(Response.json({ items: [LIVE] }));
+    expect(await createClient({ YOUTUBE_API_KEY: KEY }).videos([LIVE.id])).toEqual([LIVE]);
   });
 });

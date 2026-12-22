@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.js";
-import { API_BASE, ApiError } from "../src/ftc.js";
+import { API_BASE, ApiError, YOUTUBE_VIDEOS } from "../src/ftc.js";
 import { TEAM_LIST_REFRESH, trimTeam } from "../src/teams.js";
 import {
   EVENT_PAST, FakeKV, MATCHES, fakeApi, pagedTeams, scheduled, serveUpstream, team,
@@ -1050,5 +1050,91 @@ describe("admin view", () => {
     expect(body).toContain("&lt;img src=x onerror=1&gt;");
     expect(body).toContain("&quot;&#39;&amp;");
     expect(body).not.toContain("<img");
+  });
+});
+
+describe("event route watch links", () => {
+  const KEY = "SECRET_YT_KEY";
+  const ID = "abcDEF123_-";
+  const EVENT_YT = { ...EVENT_PAST, timezone: "America/Detroit", liveStreamUrl: `https://www.youtube.com/watch?v=${ID}` };
+  // the first match starts 09:05:30.7 Detroit time on 2026-11-01, which is EST (UTC-5): 14:05:30.7Z
+  const TIMED = MATCHES.map((m, i) => ({ ...m, actualStartTime: i === 0 ? "2026-11-01T09:05:30.7" : null }));
+  const stream = (start, end = "2026-11-01T22:00:00Z") => ({ items: [{ id: ID,
+    liveStreamingDetails: { actualStartTime: start, ...(end ? { actualEndTime: end } : {}) } }] });
+
+  /** The FTC API from fakeApi, plus YouTube answered by youtube(url); returns the fetch mock. */
+  function serve(youtube, fake = fakeApi({ events: [EVENT_YT], matches: TIMED })) {
+    const ftc = serveUpstream(fake);
+    const fetch = vi.fn(async (url, init) => (String(url).startsWith(YOUTUBE_VIDEOS) ? youtube(new URL(url))
+      : ftc(url, init)));
+    vi.stubGlobal("fetch", fetch);
+    return fetch;
+  }
+  const ytCalls = (fetch) => fetch.mock.calls.map(([url]) => String(url)).filter((u) => u.includes("googleapis.com"));
+
+  it("links the match at its start in the event timezone, less the 10 s lead-in", async () => {
+    const fetch = serve(() => Response.json(stream("2026-11-01T14:00:00Z")));
+    const { status, body } = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));
+    expect(status).toBe(200);
+    const e = JSON.parse(body);
+    expect(e.matches[0]).toMatchObject({ name: "Qualification 1", watchUrl: `https://www.youtube.com/watch?v=${ID}&t=320s` });
+    expect(e.matches.slice(1).map((m) => m.watchUrl)).toEqual([null, null, null, null]);
+    expect(ytCalls(fetch)).toHaveLength(1);
+  });
+
+  it("the spec's 13:00Z stream start is an hour before 09:00 EST on 2026-11-01, so the offset is 3920 s", async () => {
+    serve(() => Response.json(stream("2026-11-01T13:00:00Z")));
+    const e = JSON.parse((await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }))).body);
+    expect(e.matches[0].watchUrl).toBe(`https://www.youtube.com/watch?v=${ID}&t=3920s`);
+  });
+
+  it("no key: no YouTube fetch and every watchUrl null", async () => {
+    const fetch = serve(() => { throw new Error("no YouTube call expected"); });
+    const { status, body } = await get("/api/team/1/event/USMIQ1");
+    expect(status).toBe(200);
+    expect(JSON.parse(body).matches.map((m) => m.watchUrl)).toEqual([null, null, null, null, null]);
+    expect(ytCalls(fetch)).toEqual([]);
+  });
+
+  for (const [label, youtube] of [
+    ["500", () => new Response("boom", { status: 500 })],
+    ["network throw", () => { throw new TypeError(`no route ${KEY}`); }],
+  ]) {
+    it(`a YouTube API error (${label}) gives null links and the route still returns 200 with its stats`, async () => {
+      serve(youtube);
+      const { status, body } = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));
+      expect(status).toBe(200);
+      const e = JSON.parse(body);
+      expect(e).toMatchObject({ code: "USMIQ1", status: "completed", record: { wins: 3, losses: 1, ties: 1 }, rank: 2 });
+      expect(typeof e.opr).toBe("number");
+      expect(e.matches.map((m) => m.watchUrl)).toEqual([null, null, null, null, null]);
+      expect(body).not.toContain(KEY);
+    });
+  }
+
+  it("a still-live stream gives a link; the YouTube call adds at most 3 subrequests", async () => {
+    const fetch = serve(() => Response.json(stream("2026-11-01T14:00:00Z", null)));
+    const match = vi.spyOn(caches.default, "match");
+    const put = vi.spyOn(caches.default, "put");
+    const e = JSON.parse((await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }))).body);
+    expect(e.matches[0].watchUrl).toBe(`https://www.youtube.com/watch?v=${ID}&t=320s`);
+    expect([fetch.mock.calls.length, match.mock.calls.length, put.mock.calls.length]).toEqual([5, 5, 5]);
+    expect(caches.default.puts.at(-1)[1].headers.get("X-Cache-Ttl")).toBe("120");
+  });
+
+  it("the key never appears in the response, the logged calls, the cache keys or any console output", async () => {
+    serve(() => Response.json(stream("2026-11-01T14:00:00Z")));
+    const { body } = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));
+    expect(JSON.parse(body).matches[0].watchUrl).not.toBeNull();
+    const [line] = logLines();
+    expect(line.ftc.map((c) => c.path)).toContain(`youtube/v3/videos?part=liveStreamingDetails&id=${ID}`);
+    serve(() => new Response(`denied ${KEY}`, { status: 403 }));
+    caches.default.store.clear();
+    await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));
+    const logged = [...console.log.mock.calls, ...console.warn.mock.calls].flat().join("\n");
+    for (const text of [body, JSON.stringify(line), logged, ...caches.default.puts.map(([req]) => req.url)]) {
+      expect(text).not.toContain(KEY);
+      expect(text).not.toContain("key=");
+    }
   });
 });
