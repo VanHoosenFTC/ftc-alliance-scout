@@ -344,7 +344,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   in `index.html`'s `<body>`) and holds the views and `attachTeamPicker(input,
   { onSelect })`, a reusable team autocomplete for any text input. `logic.js` holds
   the DOM-free logic `app.js` imports with a relative path: `esc`, the formatters
-  (`fmtRecord`, `fmtNum`, `fmtInt`, `fmtDates`, `seasonLabel`, `ordinal`),
+  (`fmtRecord`, `fmtNum`, `fmtInt`, `fmtDates`, `seasonLabel`, `seasonOptionLabel`,
+  `ordinal`), the `GAME_NAMES` table,
   `isWebUrl`, `videoLinks`, `niceStep`, `seasonNumbers`, `leftOutNote`,
   `historyLabel`, `oprChart(events, teamNumber, width)`, `historyChart(d, width)`,
   `matchTeams(m, teamNumber)`, `predictedScores(slots)`, `allianceSum(slots, a,
@@ -383,7 +384,11 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   below, so the row keeps its height), never inside it, so it opens only the video
   in a new tab, with the `aria-label` "Watch <match name> video, opens in a new tab";
   rows without one, and all upcoming rows, are the plain button. The header's
-  season picker (`#season-select`, filled from `/api/config`'s `seasons`) saves its
+  season picker (`#season-select`, filled from `/api/config`'s `seasons`) labels each
+  option with the year range and the game name ("2026–27 · BIOBUZZ", from
+  `seasonOptionLabel` and the constant `GAME_NAMES` table in `logic.js`); a season with
+  no name in the table shows the year range only, and the History view keeps
+  year-only labels (`seasonLabel`). It saves its
   choice under the localStorage key `ftcScout.season` (next to `ftcScout.team`);
   `teamPath()` adds `?season=` to every team request (not search), and changing it
   reloads the current view. `teamInfo` (in `/api/team/:n` and the summary) turns
