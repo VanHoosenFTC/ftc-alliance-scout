@@ -25,7 +25,7 @@ function esc(s) {
 async function api(path) {
   const res = await fetch(path);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
   return data;
 }
 
@@ -246,8 +246,14 @@ async function loadHome(num) {
     data = await api(teamPath(`/api/team/${num}/summary`));
   } catch (err) {
     if (token !== homeToken) return;
-    $("error-text").textContent = err.message;
+    // A 404 is a team with no data for the picked season: no Retry, but the picker, nav and Change team stay
+    const noSeason = err.status === 404;
+    $("error-title").textContent = noSeason ? "No season for this team" : "Something went wrong";
+    $("error-text").textContent = noSeason ? `${err.message} Pick another season above.` : err.message;
+    $("error-text").className = noSeason ? "" : "error";
+    $("retry").hidden = noSeason;
     show("view-error");
+    $("main-nav").hidden = $("change-team").hidden = !noSeason;
     return;
   }
   if (token !== homeToken) return;
@@ -617,7 +623,8 @@ $("history-back").addEventListener("click", () => {
 });
 
 window.addEventListener("resize", () => {
-  if (window.innerWidth === historyChartWidth || !lastHistory || $("view-history").hidden) return;
+  if (window.innerWidth === historyChartWidth || !lastHistory || $("view-history").hidden
+    || !$("history-chart-slot")) return;
   historyChartWidth = window.innerWidth;
   $("history-chart-slot").innerHTML = historyChart(lastHistory);
   scrollHistoryChart();
