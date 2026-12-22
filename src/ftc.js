@@ -13,8 +13,13 @@ export const SUPPORTED_SEASONS = [2026, 2025, 2024];
 // Most fetches one stream-link resolution makes, and the timeout of each
 export const STREAM_MAX_HOPS = 3;
 export const STREAM_TIMEOUT_MS = 3000;
+// Most bytes read from a fimav.us stream page, and most YouTube IDs kept from one
+export const STREAM_PAGE_MAX_BYTES = 200_000;
+export const STREAM_PAGE_MAX_IDS = 10;
 // Cache keys of resolved stream links live under a reserved host, so they never collide with an API URL
-const STREAM_CACHE_BASE = "https://ftc-alliance-scout.invalid/stream";
+const STREAM_CACHE_BASE = "https://ftc-alliance-scout.invalid/streams";
+// The only host whose HTML pages are read for YouTube links (FIRST in Michigan's stream pages)
+const STREAM_PAGE_HOST = "fimav.us";
 const REDIRECTS = [301, 302, 303, 307, 308];
 const YOUTUBE_HOSTS = ["youtube.com", "www.youtube.com", "m.youtube.com"];
 const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
@@ -59,6 +64,21 @@ export function youtubeId(value) {
   return id !== null && YOUTUBE_ID.test(id) ? id : null;
 }
 
+// YouTube watch, embed and youtu.be links in page text; the ID must not run on into more ID characters
+const PAGE_YOUTUBE_LINK =
+  /\/\/(?:(?:www\.|m\.)?youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/g;
+
+/** The YouTube video IDs linked from an HTML page, in page order, without duplicates, at most STREAM_PAGE_MAX_IDS. */
+export function pageYoutubeIds(html) {
+  const ids = [];
+  for (const [, id] of String(html).matchAll(PAGE_YOUTUBE_LINK)) {
+    if (!YOUTUBE_ID.test(id) || ids.includes(id)) continue;
+    ids.push(id);
+    if (ids.length === STREAM_PAGE_MAX_IDS) break;
+  }
+  return ids;
+}
+
 export function buildUrl(path, params = {}) {
   const query = new URLSearchParams(
     Object.entries(params).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]),
@@ -74,7 +94,7 @@ export function buildUrl(path, params = {}) {
  * put) before its first await and gives back what it didn't use. With fewer than 3 left a call skips the
  * cache and only fetches; with none left it throws ApiError 503. ftcGet.remaining() is the budget left.
  * ftcGet.videos(ids) is the YouTube videos.list call on the same budget, and ftcGet.resolveStream(url, opts)
- * follows a stream link's redirects to a YouTube video ID (see below).
+ * follows a stream link's redirects to YouTube video IDs (see below).
  */
 export function createClient(env, ctx, calls) {
   const { username, token, cacheTtl, cacheTtlFinal, configured, youtubeKey } = config(env);
@@ -105,7 +125,7 @@ export function createClient(env, ctx, calls) {
   ftcGet.remaining = () => MAX_OUTBOUND - used;
 
   /**
-   * The videos.list items (liveStreamingDetails, contentDetails) for up to YOUTUBE_MAX_IDS video IDs, or null
+   * The videos.list items (snippet, liveStreamingDetails, contentDetails) for up to YOUTUBE_MAX_IDS video IDs, or null
    * with no key, no IDs, fewer than 3 subrequests left or any failure: it never throws. Always cached, under the
    * URL without the key, for CACHE_TTL_FINAL once every returned stream has ended, else CACHE_TTL. The key never
    * reaches the cache key or `calls`.
@@ -114,7 +134,7 @@ export function createClient(env, ctx, calls) {
     if (!youtubeKey || !ids.length || MAX_OUTBOUND - used < 3) return null;
     used += 3;
     const query = new URLSearchParams({
-      part: "liveStreamingDetails,contentDetails", id: ids.slice(0, YOUTUBE_MAX_IDS).join(","),
+      part: "snippet,liveStreamingDetails,contentDetails", id: ids.slice(0, YOUTUBE_MAX_IDS).join(","),
     });
     const keyUrl = `${YOUTUBE_VIDEOS}?${query}`;
     const entry = { path: keyUrl.slice("https://www.googleapis.com/".length), cache: "miss", status: null, ms: 0 };
@@ -134,14 +154,16 @@ export function createClient(env, ctx, calls) {
   };
 
   /**
-   * The YouTube video ID a stream link redirects to, or null: it never throws. Null with no key, a non-http(s)
-   * url or fewer than STREAM_MAX_HOPS + 2 subrequests left (match, hops, put), with no subrequest made. Follows
-   * at most STREAM_MAX_HOPS manual redirects, stops at the first YouTube Location without fetching it, and never
-   * reads a body or sends credentials. The outcome, null included, is cached under the original url for
-   * CACHE_TTL_FINAL with opts.final, else CACHE_TTL; only the ID is stored.
+   * The YouTube video IDs of a stream link, as an array: it never throws. [] with no key, a non-http(s) url or
+   * fewer than STREAM_MAX_HOPS + 2 subrequests left (match, hops, put), with no subrequest made. Follows at most
+   * STREAM_MAX_HOPS manual redirects and stops at the first YouTube Location without fetching it ([id]). A 200
+   * text/html answer from fimav.us has at most STREAM_PAGE_MAX_BYTES of its body read for YouTube links
+   * (pageYoutubeIds), and that array has a non-enumerable `page: true`; every other body is cancelled unread, and
+   * no credentials are sent. The outcome, [] included, is cached under the original url for CACHE_TTL_FINAL with
+   * opts.final, else CACHE_TTL, as { ids } plus page: true for IDs read from a page.
    */
   ftcGet.resolveStream = async (url, opts = {}) => {
-    if (!youtubeKey || !isHttp(url) || MAX_OUTBOUND - used < STREAM_MAX_HOPS + 2) return null;
+    if (!youtubeKey || !isHttp(url) || MAX_OUTBOUND - used < STREAM_MAX_HOPS + 2) return [];
     used += STREAM_MAX_HOPS + 2;
     const entry = { path: `stream:${url}`, cache: "miss", status: null, ms: 0 };
     calls?.push(entry);
@@ -149,10 +171,14 @@ export function createClient(env, ctx, calls) {
     let hops = 0;
     try {
       const data = await fetchCached(`${STREAM_CACHE_BASE}?url=${encodeURIComponent(url)}`,
-        opts.final ? cacheTtlFinal : cacheTtl, entry, async () => ({ id: await followStream(url) }));
-      return typeof data?.id === "string" && YOUTUBE_ID.test(data.id) ? data.id : null;
+        opts.final ? cacheTtlFinal : cacheTtl, entry, () => followStream(url));
+      const ids = Array.isArray(data?.ids)
+        ? data.ids.filter((id) => typeof id === "string" && YOUTUBE_ID.test(id)).slice(0, STREAM_PAGE_MAX_IDS)
+        : [];
+      if (data?.page === true && ids.length) Object.defineProperty(ids, "page", { value: true });
+      return ids;
     } catch {
-      return null;
+      return [];
     } finally {
       // fetchCached accounts for a match, one fetch and a put: give back the hops it didn't make
       used -= entry.cache === "hit" ? STREAM_MAX_HOPS - 1 : STREAM_MAX_HOPS - hops;
@@ -171,21 +197,54 @@ export function createClient(env, ctx, calls) {
             headers: { "User-Agent": "ftc-alliance-scout" },
           });
         } catch {
-          return null; // network error or timeout
+          return { ids: [] }; // network error or timeout
         }
         entry.status = resp.status;
-        resp.body?.cancel().catch(() => {}); // the body is never read
+        if (resp.status === 200 && new URL(current).hostname === STREAM_PAGE_HOST
+          && /^text\/html/i.test(resp.headers.get("Content-Type") || "")) {
+          const ids = pageYoutubeIds(await readPage(resp));
+          return ids.length ? { ids, page: true } : { ids };
+        }
+        resp.body?.cancel().catch(() => {}); // every other body is never read
         const location = resp.headers.get("Location");
-        if (!REDIRECTS.includes(resp.status) || !location || !URL.canParse(location, current)) return null;
+        if (!REDIRECTS.includes(resp.status) || !location || !URL.canParse(location, current)) return { ids: [] };
         const next = new URL(location, current).href;
         const id = youtubeId(next);
-        if (id) return id;
-        if (!isHttp(next)) return null;
+        if (id) return { ids: [id] };
+        if (!isHttp(next)) return { ids: [] };
         current = next;
       }
-      return null; // still redirecting after STREAM_MAX_HOPS fetches
+      return { ids: [] }; // still redirecting after STREAM_MAX_HOPS fetches
     }
   };
+
+  /** Up to STREAM_PAGE_MAX_BYTES of a response body as UTF-8 text; the rest is cancelled unread. "" on a read error. */
+  async function readPage(resp) {
+    if (!resp.body) return "";
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let size = 0;
+    try {
+      while (size < STREAM_PAGE_MAX_BYTES) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        size += value.byteLength;
+      }
+    } catch {
+      return ""; // the timeout fired or the connection dropped mid-body
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+    const bytes = new Uint8Array(Math.min(size, STREAM_PAGE_MAX_BYTES));
+    let at = 0;
+    for (const chunk of chunks) {
+      const part = chunk.subarray(0, bytes.length - at);
+      bytes.set(part, at);
+      at += part.length;
+    }
+    return new TextDecoder().decode(bytes);
+  }
   return ftcGet;
 
   /** Cached GET: url is the cache key, load() fetches on a miss; ttl is seconds, or a function of the data. */

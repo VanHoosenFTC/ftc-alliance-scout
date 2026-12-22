@@ -64,7 +64,7 @@ export function matchScore(matchNumber, [redAuto, redTeleop], [blueAuto, blueTel
 
 /**
  * A fake ftcGet(path, params) answering like the FTC API for one team; videos(ids) returns `videos` (null by
- * default) and resolveStream(url) returns `streams[url]` (null by default).
+ * default) and resolveStream(url) returns `streams[url]` ([] by default).
  */
 export function fakeApi({
   rankings, rankingsError, scores, scoresError, schedule, scheduleError, teams, events, matches, videos = null,
@@ -94,7 +94,7 @@ export function fakeApi({
     throw new Error(`unexpected path ${path}`);
   });
   api.videos = vi.fn(async () => videos);
-  api.resolveStream = vi.fn(async (url) => streams[url] ?? null);
+  api.resolveStream = vi.fn(async (url) => streams[url] ?? []);
   return api;
 }
 
@@ -163,3 +163,39 @@ export class FakeKV {
     this.store.delete(key);
   }
 }
+
+/** A resolveStream result read from a fimav.us page: the IDs with a non-enumerable page flag. */
+export function pageResult(...ids) {
+  return Object.defineProperty(ids, "page", { value: true });
+}
+
+// https://fimav.us/live/2026/USMISECMPWF as served on 2026-12-22, styles trimmed
+export const FIMAV_WF_PAGE = `<html lang="en">
+<body>
+<div class="container">
+    <article>
+        <h1>Michigan - FiM Championship SE - Woodie Flowers Division</h1>
+        <a class="watch-button" href="https://youtube.com/watch?v=WNXJXhVf5n0">2026 MI FTC Michigan - FiM Championship SE - Woodie Flowers Division - Practice Day (Youtube)</a>
+        <a class="watch-button" href="https://youtube.com/watch?v=_T8k0-NZXe8">2026 MI FTC Michigan - FiM Championship SE - Woodie Flowers Division - Day 1 (Youtube)</a>
+        <a class="watch-button" href="https://youtube.com/watch?v=KCJcjR78468">2026 MI FTC Michigan - FiM Championship SE - Woodie Flowers Division - Day 2 (Youtube)</a>
+    </article>
+</div>
+</body>
+</html>`;
+
+// https://fimav.us/live/2026/USMISECMP as served on 2026-12-22, styles trimmed: both divisions interleaved
+export const FIMAV_CMP_PAGE = `<html lang="en">
+<body>
+<div class="container">
+    <article>
+        <h1>Michigan - FiM Championship SE</h1>
+        <a class="watch-button" href="https://youtube.com/watch?v=z9JX3NURqh0">2026 MI FTC Michigan - FiM Championship SE - Marie Curie Division - Practice Day (Youtube)</a>
+        <a class="watch-button" href="https://youtube.com/watch?v=WNXJXhVf5n0">2026 MI FTC Michigan - FiM Championship SE - Woodie Flowers Division - Practice Day (Youtube)</a>
+        <a class="watch-button" href="https://youtube.com/watch?v=54EtO5LzLLU">2026 MI FTC Michigan - FiM Championship SE - Marie Curie Division - Day 1 (Youtube)</a>
+        <a class="watch-button" href="https://youtube.com/watch?v=_T8k0-NZXe8">2026 MI FTC Michigan - FiM Championship SE - Woodie Flowers Division - Day 1 (Youtube)</a>
+        <a class="watch-button" href="https://youtube.com/watch?v=bwBx3tYSg_I">2026 MI FTC Michigan - FiM Championship SE - Marie Curie Division - Day 2 (Youtube)</a>
+        <a class="watch-button" href="https://youtube.com/watch?v=KCJcjR78468">2026 MI FTC Michigan - FiM Championship SE - Woodie Flowers Division - Day 2 (Youtube)</a>
+    </article>
+</div>
+</body>
+</html>`;
