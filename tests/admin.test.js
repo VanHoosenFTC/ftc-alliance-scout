@@ -16,7 +16,8 @@ async function page(entries) {
   const body = await (await adminPage({ ...ENV, TEAM_LIST: kv })).text();
   const [teamList, opr] = body.split("<h2>OPR ranks</h2>");
   const [s2026, rest] = opr.split("Season 2025");
-  const [s2025, s2024] = rest.split("Season 2024");
+  const [s2025, older] = rest.split("Season 2024");
+  const [s2024] = older.split("Season 2023");
   return { teamList, s2026, s2025, s2024 };
 }
 
@@ -126,7 +127,8 @@ describe("adminPage", () => {
   it("reads each season in config(env).seasons", async () => {
     const kv = new FakeKV();
     await adminPage({ FTC_SEASON: "2027", TEAM_LIST: kv });
-    expect(kv.reads).toEqual(["teams:2027:walk", "teams:2027", "opr:2027:walk", "opr:2027", "opr:2026:walk",
-      "opr:2026", "opr:2025:walk", "opr:2025", "opr:2024:walk", "opr:2024"]);
+    expect(kv.reads).toEqual(["teams:2027:walk", "teams:2027",
+      ...[2027, 2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019].flatMap((s) => [`opr:${s}:walk`, `opr:${s}`])]);
+    expect(kv.reads).toHaveLength(20);
   });
 });

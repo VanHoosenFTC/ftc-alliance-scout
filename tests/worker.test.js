@@ -10,6 +10,8 @@ import { eventSummary } from "../src/summary.js";
 import { TOA_MAP_REFRESH } from "../src/toa.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
+/** The supported seasons, newest first. */
+const SEASONS = [2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019];
 
 function env(overrides = {}) {
   return {
@@ -48,7 +50,7 @@ const teamListKv = (teams, loadedAt = 1) =>
   new FakeKV({ "teams:2026": JSON.stringify({ loadedAt, teams: teams.map(trimTeam) }) });
 
 /** A complete OPR walk for every season, so the OPR walk makes no calls and no writes. */
-const OPR_IDLE = Object.fromEntries([2026, 2025, 2024].map((season) => [`opr:${season}:walk`, JSON.stringify({
+const OPR_IDLE = Object.fromEntries(SEASONS.map((season) => [`opr:${season}:walk`, JSON.stringify({
   version: OPR_WALK_VERSION, listLoadedAt: 0,
   events: { DONE: { dateStart: "2020-01-01", dateEnd: "2020-01-01", fetchedAt: 1, final: true, oprs: [] } },
 })]));
@@ -74,20 +76,20 @@ describe("handler", () => {
     const { status, ctype, body } = await get("/api/config");
     expect(status).toBe(200);
     expect(ctype).toBe("application/json");
-    expect(JSON.parse(body)).toEqual({ season: 2026, seasons: [2026, 2025, 2024], configured: true });
+    expect(JSON.parse(body)).toEqual({ season: 2026, seasons: SEASONS, configured: true });
   });
 
   it("config adds an FTC_SEASON outside the supported list to seasons", async () => {
     const { status, body } = await get("/api/config", env({ FTC_SEASON: "2027" }));
     expect(status).toBe(200);
-    expect(JSON.parse(body)).toEqual({ season: 2027, seasons: [2027, 2026, 2025, 2024], configured: true });
+    expect(JSON.parse(body)).toEqual({ season: 2027, seasons: [2027, ...SEASONS], configured: true });
   });
 
   it("config works without credentials and makes no upstream call", async () => {
     const fetch = noUpstream();
     const { status, body } = await get("/api/config", env({ FTC_API_USERNAME: "", FTC_API_TOKEN: undefined }));
     expect(status).toBe(200);
-    expect(JSON.parse(body)).toEqual({ season: 2026, seasons: [2026, 2025, 2024], configured: false });
+    expect(JSON.parse(body)).toEqual({ season: 2026, seasons: SEASONS, configured: false });
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -104,7 +106,7 @@ describe("handler", () => {
   });
 
   it("team and summary accept each past supported season and fetch it upstream", async () => {
-    for (const season of [2025, 2024]) {
+    for (const season of SEASONS.slice(1)) {
       const fetch = serveUpstream(fakeApi());
       let { status, body } = await get(`/api/team/1?season=${season}`);
       expect(status).toBe(200);
@@ -127,13 +129,13 @@ describe("handler", () => {
 
   it("unsupported season is 400 before routing, with no upstream call", async () => {
     const fetch = noUpstream();
-    for (const path of ["/api/team/1?season=2023", "/api/team/1/summary?season=2023",
-      "/api/teams/search?q=258&season=2023", "/api/team/1?season=2019", "/api/team/1/summary?season=2019",
-      "/api/teams/search?q=258&season=2019", "/api/config?season=2027"]) {
+    for (const path of ["/api/team/1?season=2018", "/api/team/1/summary?season=2018",
+      "/api/teams/search?q=258&season=2018", "/api/team/1?season=1999", "/api/team/1/summary?season=1999",
+      "/api/teams/search?q=258&season=1999", "/api/config?season=2018", "/api/config?season=2027"]) {
       const { status, ctype, body } = await get(path);
       expect(status).toBe(400);
       expect(ctype).toBe("application/json");
-      expect(JSON.parse(body)).toEqual({ error: "Unsupported season: must be one of 2026, 2025, 2024." });
+      expect(JSON.parse(body)).toEqual({ error: "Unsupported season: must be one of 2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019." });
     }
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -389,8 +391,8 @@ describe("event route", () => {
     for (const [url] of fetch.mock.calls) expect(url.startsWith(`${API_BASE}/2025/`)).toBe(true);
 
     fetch = noUpstream();
-    for (const [path, error] of [["/api/team/1/event/USMIQ1?season=1999", "Unsupported season: must be one of 2026, 2025, 2024."],
-      ["/api/team/1/event/BAD-CODE?season=1999", "Unsupported season: must be one of 2026, 2025, 2024."],
+    for (const [path, error] of [["/api/team/1/event/USMIQ1?season=1999", "Unsupported season: must be one of 2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019."],
+      ["/api/team/1/event/BAD-CODE?season=1999", "Unsupported season: must be one of 2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019."],
       ["/api/team/1/event/BAD-CODE?season=x", "Invalid season: must be a number."]]) {
       const r = await get(path);
       expect(r.status).toBe(400);
@@ -887,10 +889,10 @@ describe("scheduled TOA event map", () => {
 
   it("with every map fresh a run is idle: no TOA fetch and no toa: write", async () => {
     const fetch = serveToa(() => { throw new Error("no TOA call expected"); });
-    const kv = idleKv([fresh(2026), fresh(2025), fresh(2024)]);
+    const kv = idleKv(SEASONS.map((season) => fresh(season)));
     await runScheduled(env({ TOA_API_KEY: TOA_KEY, TEAM_LIST: kv }));
     expect(fetch).not.toHaveBeenCalled();
-    expect(toaKeys(kv, "reads")).toEqual(["toa:2026", "toa:2025", "toa:2024"]);
+    expect(toaKeys(kv, "reads")).toEqual(SEASONS.map((season) => `toa:${season}`));
     expect(toaKeys(kv, "writes")).toEqual([]);
     expect(logLines().at(-1)).toMatchObject({ task: "toa-map", season: null, status: "idle", events: 0, error: null });
   });
@@ -979,7 +981,7 @@ describe("scheduled TOA event map", () => {
 
 describe("OPR history", () => {
   const NONE = { rank: null, of: null, topPercent: null, bestOpr: null, event: null };
-  const unranked = [2026, 2025, 2024].map((season) => ({ season, ...NONE }));
+  const unranked = SEASONS.map((season) => ({ season, ...NONE }));
   const list = (season, teams) => [`opr:${season}`, JSON.stringify({ season, updatedAt: 0, teams })];
   const ranked = () => new FakeKV(Object.fromEntries([
     list(2026, [[25819, 150, "X"], [1, 200, "Y"], [2, 200, "Z"], [3, 100, "W"]]),
@@ -996,8 +998,9 @@ describe("OPR history", () => {
       { season: 2026, rank: 1, of: 4, topPercent: 25, bestOpr: 200, event: "Y" },
       { season: 2025, ...NONE },
       { season: 2024, rank: 2, of: 3, topPercent: 67, bestOpr: 60, event: "Q" },
+      ...SEASONS.slice(3).map((season) => ({ season, ...NONE })),
     ] });
-    expect(kv.reads).toEqual(["opr:2026", "opr:2025", "opr:2024"]);
+    expect(kv.reads).toEqual(SEASONS.map((season) => `opr:${season}`));
     expect(kv.writes).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
     expect(logLines()).toEqual([{ route: "/api/team/:n/history", team: 1, event: null, status: 200,
@@ -1019,7 +1022,7 @@ describe("OPR history", () => {
       expect(status).toBe(200);
       expect(JSON.parse(body)).toEqual({ team, seasons: unranked });
     }
-    expect(broken.get).toHaveBeenCalledTimes(3);
+    expect(broken.get).toHaveBeenCalledTimes(SEASONS.length);
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -1033,7 +1036,8 @@ describe("OPR history", () => {
 
   it("is 400 for an unsupported season and 404 for a non-numeric team", async () => {
     noUpstream();
-    expect((await get("/api/team/1/history?season=2019", env({ TEAM_LIST: ranked() }))).status).toBe(400);
+    expect((await get("/api/team/1/history?season=2018", env({ TEAM_LIST: ranked() }))).status).toBe(400);
+    expect((await get("/api/team/1/history?season=2019", env({ TEAM_LIST: ranked() }))).status).toBe(200);
     expect((await get("/api/team/1/history?season=abc", env({ TEAM_LIST: ranked() }))).status).toBe(400);
     expect((await get("/api/team/abc/history", env({ TEAM_LIST: ranked() }))).status).toBe(404);
   });
@@ -1042,8 +1046,7 @@ describe("OPR history", () => {
 describe("admin view", () => {
   const ADMIN = "test-admin-xyz";
   const NOW = Date.UTC(2026, 11, 19, 10, 15, 0); // 2026-12-19T10:15:00Z
-  const READABLE = ["teams:2026:walk", "teams:2026", "opr:2026:walk", "opr:2026", "opr:2025:walk", "opr:2025",
-    "opr:2024:walk", "opr:2024"];
+  const READABLE = ["teams:2026:walk", "teams:2026", ...SEASONS.flatMap((s) => [`opr:${s}:walk`, `opr:${s}`])];
   const run = (over) => ({ startedAt: NOW - 600_000, finishedAt: NOW - 590_000, ms: 10_000, status: "partial",
     ftcCalls: 40, rateLimited: 0, ftcErrors: 0, subrequests: 40, kvWrites: 1, ...over });
   const populated = () => new FakeKV({
@@ -1124,22 +1127,21 @@ describe("admin view", () => {
     expect(logs.join("\n")).not.toContain(ADMIN);
   });
 
-  it("makes no fetch and no KV writes, and reads each of the 8 keys at most once", async () => {
+  it("makes no fetch and no KV writes, and reads each of the 18 keys once, in order", async () => {
     const kv = populated();
     const r = await send(`/api/${ADMIN}`, env({ ADMIN_PATH: ADMIN, TEAM_LIST: kv }));
     expect(r.status).toBe(200);
     expect(fetch).not.toHaveBeenCalled();
     expect(kv.writes).toEqual([]);
-    expect(new Set(kv.reads).size).toBe(kv.reads.length);
-    for (const key of kv.reads) expect(READABLE).toContain(key);
-    expect(kv.reads).toHaveLength(8);
+    expect(kv.reads).toEqual(READABLE);
+    expect(kv.reads).toHaveLength(18);
   });
 
   it("an empty KV shows every walk and season as not started", async () => {
     const { status, body } = await send(`/api/${ADMIN}`, env({ ADMIN_PATH: ADMIN, TEAM_LIST: new FakeKV() }));
     expect(status).toBe(200);
-    expect(body.match(/admin-status">not started</g)).toHaveLength(4);
-    for (const season of [2026, 2025, 2024]) expect(body).toContain(`<dt>opr:${season}:walk</dt><dd>no data</dd>`);
+    expect(body.match(/admin-status">not started</g)).toHaveLength(1 + SEASONS.length);
+    for (const season of SEASONS) expect(body).toContain(`<dt>opr:${season}:walk</dt><dd>no data</dd>`);
     expect(body).not.toContain("read failed");
   });
 

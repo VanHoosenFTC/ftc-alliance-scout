@@ -22,18 +22,18 @@ async function apiError(promise) {
 
 describe("config", () => {
   it("defaults season and cache TTL and parses them as integers", () => {
-    expect(config({})).toEqual({ username: "", token: "", season: 2026, seasons: [2026, 2025, 2024], cacheTtl: 120,
+    expect(config({})).toEqual({ username: "", token: "", season: 2026, seasons: [2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019], cacheTtl: 120,
       cacheTtlFinal: 86400, configured: false, youtubeKey: "", toaKey: "" });
     expect(config({ TOA_API_KEY: "toa" }).toaKey).toBe("toa");
     expect(config({ ...ENV, FTC_SEASON: "2025", CACHE_TTL: "0", CACHE_TTL_FINAL: "600" }))
-      .toMatchObject({ season: 2025, seasons: [2026, 2025, 2024], cacheTtl: 0, cacheTtlFinal: 600, configured: true });
+      .toMatchObject({ season: 2025, seasons: [2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019], cacheTtl: 0, cacheTtlFinal: 600, configured: true });
     expect(config({ FTC_API_USERNAME: "user", FTC_API_TOKEN: "" }).configured).toBe(false);
   });
 
   it("adds the configured season to the supported seasons, newest first", () => {
-    expect(SUPPORTED_SEASONS).toEqual([2026, 2025, 2024]);
-    expect(config({ FTC_SEASON: "2027" }).seasons).toEqual([2027, 2026, 2025, 2024]);
-    expect(config({ FTC_SEASON: "2020" }).seasons).toEqual([2026, 2025, 2024, 2020]);
+    expect(SUPPORTED_SEASONS).toEqual([2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019]);
+    expect(config({ FTC_SEASON: "2027" }).seasons).toEqual([2027, 2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019]);
+    expect(config({ FTC_SEASON: "2018" }).seasons).toEqual([2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018]);
   });
 });
 
