@@ -195,7 +195,7 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   in KV keep their links until the quota resets.
   KV writes a day: at most 2 per video seen live, so for example 25 events × up to 3
   started videos × 2 = 150, plus the walks' roughly 300, plus at most 4 per season for
-  the TOA event map (12 by default), inside the free 1,000.
+  the TOA event map (32 by default), inside the free 1,000.
   Each event request is its own Worker invocation and costs at most
   39 subrequests on a cold cache (the worst case, with the TOA mapping step as the
   fallback; a `toa:<season>` map hit skips that step's 3): 3 for the events call, plus 9 for a completed
@@ -206,7 +206,7 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   them separately); the YouTube records make at most 50 reads and 50 writes per
   request.
   `/api/config` returns `{ season, seasons, configured }`: `seasons` is
-  `SUPPORTED_SEASONS` (`[2026, 2025, 2024]`, defined in `src/ftc.js`) plus
+  `SUPPORTED_SEASONS` (`[2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019]`, defined in `src/ftc.js`) plus
   `FTC_SEASON` if it is missing, newest first. Every `/api/*` route returns 400
   before routing for a `?season=` that isn't a number or isn't in `seasons`; with
   no `season` it uses `FTC_SEASON`.
@@ -248,7 +248,7 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   secret is logged as `"(redacted)"`: the path and the secret never appear in logs,
   responses or the repo. It reads at most `teams:<FTC_SEASON>:walk`,
   `teams:<FTC_SEASON>`, and `opr:<season>:walk` and `opr:<season>` for each of
-  `config(env).seasons`, each once (8 reads by default); it never calls the FTC API
+  `config(env).seasons`, each once (18 KV reads by default); it never calls the FTC API
   and writes nothing. A missing key shows as "no data" or "not started", a failed read
   as "read failed" for that key only, and a missing binding still renders a 200. Every
   dynamic value goes through its `esc()`, and the page has no script.
@@ -266,8 +266,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   (newest first) with work: it loads `{season}/events` when its walk state is
   missing, or older than `OPR_EVENT_LIST_REFRESH` (6 hours) while some event isn't
   final, then fetches `{season}/matches/{code}` (both `cache: false`) for up to
-  `OPR_EVENTS_PER_RUN` (20) due events while `api.remaining() >= 1` (about 18 hours of
-  runs to backfill the past seasons after a deploy). An event is due
+  `OPR_EVENTS_PER_RUN` (20) due events while `api.remaining() >= 1` (about 60 hours (2.5
+  days) of runs to backfill the past seasons after a deploy). An event is due
   when it isn't final or upcoming and was never fetched, or is live and was fetched
   `OPR_LIVE_REFRESH` (1 hour) ago or more, or has ended and either was last fetched on
   or before its end date (UTC), was fetched `OPR_GRACE_REFRESH` (6 hours) ago or more,
@@ -319,7 +319,7 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `/api/team/:n/history` returns `{ team, seasons: [{ season, rank, of, topPercent,
   bestOpr, event }, ...] }`, one entry per season of `config(env).seasons`, newest
   first, from `oprHistory` in `opr.js`: `seasonOprRank` for each season in parallel,
-  so one `opr:<season>` read per season (3 by default), no KV writes and no FTC calls
+  so one `opr:<season>` read per season (8 by default), no KV writes and no FTC calls
   or client. A season with no rank (missing key, team or binding, or a failed read)
   has every field but `season` `null`, and the route is still 200, including without
   FTC credentials. `?season=` is validated like every route but otherwise ignored.
@@ -388,7 +388,10 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `topPercent`, the newer on a tie), an inline-SVG chart of the world percentile per
   season (oldest on the left, best at the top, one column per season so labels never
   overlap, and an unranked season as "no rank" with no point and a break in the line,
-  redrawn on resize), and a table newest first; with no ranked season it shows "No
+  redrawn on resize; each column is at least `HISTORY_MIN_COL` (96) units, and when the
+  columns don't fit the card the SVG is drawn that much wider at one pixel per unit and
+  its `.history-chart` card scrolls sideways, starting at the right end so the newest
+  seasons show first, while the team page's chart is unchanged), and a table newest first; with no ranked season it shows "No
   world rank yet". The season picker leaves the History view alone, and its Back
   reloads the team page when the picked season changed meanwhile. The alliance builder view (`view-alliance`) opens
   empty from the nav's "Alliance builder" item, with no event, so every team uses
