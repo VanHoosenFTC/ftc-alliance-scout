@@ -82,15 +82,31 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   non-Michigan event never requests a fimav.us URL. The direct,
   resolved and page IDs, in `eventVideos` order (each resolution's IDs in place)
   without duplicates, then go to
-  `ftcGet.videos(ids)`, which makes one
-  `videos.list?part=snippet,liveStreamingDetails,contentDetails` call for up to 50 IDs
+  `ftcGet.videos(ids)`. For each of up to 50 IDs it first reads, in parallel, the
+  `yt:<videoId>` record in `TEAM_LIST`: JSON `{ start, end, title, duration }` from the
+  item's `actualStartTime`, `actualEndTime` (or `null`), `snippet.title` and
+  `contentDetails.duration` (each `null` unless a string), and nothing else. A read
+  that throws, a missing binding, or a value without a parseable `start` string counts
+  as no record. A record with a non-null `end` is final: that ID is never sent to
+  YouTube, and its item is rebuilt from the record in the `videos.list` shape (null
+  fields left out), so with every ID final there is no Cache API or YouTube call. The
+  other IDs, in order, go in one
+  `videos.list?part=snippet,liveStreamingDetails,contentDetails` call
   (`snippet` costs no extra quota). That
   call shares the client's `MAX_OUTBOUND` counter (it needs 3 left, or it is skipped),
   is always cached under its URL without `key` (`CACHE_TTL_FINAL` once every returned
-  stream has an `actualEndTime`, else `CACHE_TTL`), is logged in `ftc` as
-  `youtube/v3/videos?part=snippet%2CliveStreamingDetails%2CcontentDetails&id=...`, and never
-  throws: any error, a bad body or a short budget gives `null` links and the route's
-  usual response. `matchInstant` reads an `actualStartTime` with `Z` or an offset as given,
+  stream has an `actualEndTime`, else `LIVE_RECHECK` (900 s, in `src/ftc.js`) while any
+  returned stream has an `actualStartTime` and no end, else `CACHE_TTL`); that
+  per-location cache entry is the whole re-check timer, and nothing about checks goes
+  to KV. The call is logged in `ftc` as
+  `youtube/v3/videos?part=snippet%2CliveStreamingDetails%2CcontentDetails&id=...`. Each
+  returned item (fetched or from the cache) with an `actualStartTime` writes its record
+  only when there was no valid record, or the stored one has `end: null` and the item
+  now has an `actualEndTime`: at most two writes per video, through `ctx.waitUntil`,
+  with a failed write swallowed. It never throws: any error, a bad body (a 403 quota
+  answer included) or a short budget returns the items it read from KV, live ones
+  included, else `null`, so only videos unknown to KV lose their links, and the route
+  gives its usual response. `matchInstant` reads an `actualStartTime` with `Z` or an offset as given,
   and a zone-less one (what the FTC API sends) as wall-clock time in the event's IANA
   `timezone`, through `Intl` (no timezone, an invalid one or a bad time: no link).
   `streamSpans` copies each video's `snippet.title` (a string, else `null`) to its
@@ -119,21 +135,27 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   the middle of them, the matches before it land too early; only a per-video manual
   offset (not built) would fix that. The key never appears in responses, logs, cache
   keys or the front end.
-  YouTube quota: `videos.list` costs 1 unit of the free 10,000 a day, and the Cache API
-  allows at most one miss per event per `CACHE_TTL` (120 s) per Cloudflare location
-  while a stream is live (30 an hour), and one per day once it has ended. On a busy
-  Saturday with 25 events live for 8 hours of play, each viewed at least every 2
-  minutes from one location, that is 25 × 30 × 8 = 6,000 units, plus at most one per
-  completed event viewed that day (a few hundred): inside the quota. Visitors spread
-  over several Cloudflare locations multiply it, so 2 locations watching every
-  live event all day would pass 10,000; then YouTube answers 403 and links are `null`
-  until the quota resets.
+  YouTube quota: `videos.list` costs 1 unit of the free 10,000 a day. While a stream
+  is live, the Cache API allows at most one call per event per `LIVE_RECHECK` (15
+  minutes) per Cloudflare location, and an ended video costs 0 units from every
+  location, because its KV record answers. On a busy Saturday with 25 events live for
+  8 hours of play, each viewed all day from one location, that is 25 × 4 × 8 = 800
+  units, plus about one call per event for first sight and one for the end: inside
+  the 1,000-unit aim. The re-check timer is per location, so each extra Cloudflare
+  location that views every live event all day adds up to about 800 more: the
+  1,000-unit aim holds for one location, and the free 10,000 then lasts about 12 such
+  locations. Past that, YouTube answers 403 `quotaExceeded` and only videos already
+  in KV keep their links until the quota resets.
+  KV writes a day: at most 2 per video seen live, so for example 25 events × up to 3
+  started videos × 2 = 150, plus the walks' roughly 300, inside the free 1,000.
   Each event request is its own Worker invocation and costs at most 33
   subrequests on a cold cache: 3 for the events call, plus 9 for a completed
   event (matches, rankings, scores) or 12 for a live one (plus the schedule call),
   plus at most 15 for stream-link resolution (5 per resolution, the Michigan
   candidate included; a page's body is part of a hop already counted) and at most 3
-  for the YouTube call.
+  for the YouTube call. KV reads and writes are not counted in it (Cloudflare limits
+  them separately); the YouTube records make at most 50 reads and 50 writes per
+  request.
   `/api/config` returns `{ season, seasons, configured }`: `seasons` is
   `SUPPORTED_SEASONS` (`[2026, 2025, 2024]`, defined in `src/ftc.js`) plus
   `FTC_SEASON` if it is missing, newest first. Every `/api/*` route returns 400
@@ -153,7 +175,12 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   the OPR walk and the season rank lookup, and `admin.js` the hidden admin view.
   `index.js` writes one JSON log line per `/api/*` request (route, team, event,
   status, time and each FTC call; `event` is the validated code on the event route
-  and `null` otherwise), plus a `console.warn` for each FTC 429, and two per
+  and `null` otherwise), plus a `console.warn` for each 429 that names its upstream
+  (`"YouTube API rate limited (429)"` for a `youtube/` path, `"Stream link rate
+  limited (429)"` for a `stream:` one, else `"FTC API rate limited (429)"`), one
+  `{"msg":"YouTube quota exceeded (403)",route,path}` for each YouTube 403 whose body
+  lists the reason `quotaExceeded` (its `ftc` entry gets `reason: "quotaExceeded"`),
+  and two per
   scheduled run (`task: "team-list"`, then `task: "opr-rank"` with `season`,
   `status`, `events`, `eventsLeft`, `teams`, `error` and `ms`); it never logs
   credentials.
@@ -376,8 +403,8 @@ To run the tests on their own: `npm test`.
 - Keep `src/` free of runtime npm dependencies: Workers and Web-standard APIs only.
   Dev tools go in `devDependencies`.
 - Stay within the Workers free plan: Workers KV is allowed within its free-plan
-  limits (the `TEAM_LIST` namespace, which holds the team list and the OPR walk's
-  `opr:` keys), but no paid bindings (Durable Objects, Queues,
+  limits (the `TEAM_LIST` namespace, which holds the team list, the OPR walk's
+  `opr:` keys and the YouTube stream records under `yt:` keys), but no paid bindings (Durable Objects, Queues,
   D1, R2 and the like). Every invocation, request or scheduled run, makes at most 50
   subrequests, and every Cache API `match`/`put` counts as one alongside each
   `fetch` (`MAX_OUTBOUND`, enforced by the client in `src/ftc.js`;
