@@ -460,8 +460,11 @@ bash factory/checks.sh
 ```
 
 This runs `npm ci` and Vitest with coverage over `src/**`. It fails if line
-coverage or branch coverage is below **90%**. New behaviour in `src/` needs tests
-to keep both numbers up. The minimums and the measured files are set in
+coverage or branch coverage is below **90%** in any single file under `src/`, new
+files included: the minimum is per file, not on the total. It prints every file's
+coverage, and also fails if a file under `src/` wasn't measured. Every new file and
+new behaviour in `src/` needs its own tests. The front end (`static/`) isn't measured
+yet. The minimums and the measured files are set in
 `checks.sh`, not in `vitest.config.js`, and factory jobs can't change them.
 
 To run the tests on their own: `npm test`.

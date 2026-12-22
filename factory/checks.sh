@@ -57,11 +57,43 @@ if [ -f package.json ]; then
   npm ci --no-audit --no-fund --loglevel=error
   echo "== tests + coverage"
   # Minimums and the measured files are set here, not in vitest.config,
-  # so a job can't lower them.
+  # so a job can't lower them. The minimums apply to every file on its own
+  # (perFile), so a new, barely tested file can't hide behind the total.
+  # Note: perFile must be passed bare; "--coverage.thresholds.perFile=true"
+  # is silently ignored.
+  COV=$(mktemp -d)
+  trap 'rm -rf "$COV" ${TMP:-}' EXIT
   npx vitest run --coverage \
     --coverage.include='src/**' \
+    --coverage.reporter=json-summary \
+    --coverage.reportsDirectory="$COV" \
     --coverage.thresholds.lines="$MIN_LINE" \
-    --coverage.thresholds.branches="$MIN_BRANCH"
+    --coverage.thresholds.branches="$MIN_BRANCH" \
+    --coverage.thresholds.perFile
+  echo "== coverage per file"
+  # Vitest's own table hides fully covered files, so list every file here,
+  # and fail if any source file under src/ wasn't measured at all.
+  node - "$COV/coverage-summary.json" "$MIN_LINE" "$MIN_BRANCH" <<'EOF'
+const fs = require("fs");
+const path = require("path");
+const [file, minLine, minBranch] = process.argv.slice(2);
+const summary = JSON.parse(fs.readFileSync(file, "utf8"));
+const measured = new Set();
+for (const [name, c] of Object.entries(summary)) {
+  const label = name === "total" ? "total" : path.relative(process.cwd(), name);
+  if (name !== "total") measured.add(label);
+  console.log(`${label.padEnd(24)} lines ${c.lines.pct}%  branches ${c.branches.pct}%`);
+}
+console.log(`minimum per file: lines ${minLine}%, branches ${minBranch}%`);
+const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) =>
+  d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]);
+const sources = walk("src").filter((f) => /\.(m?js|ts)$/.test(f));
+const missing = sources.filter((f) => !measured.has(f));
+if (missing.length) {
+  console.error(`not measured by coverage: ${missing.join(", ")}`);
+  process.exit(1);
+}
+EOF
 fi
 
 [ "$ran" = 1 ] || { echo "no backend found: neither server.py nor package.json"; exit 1; }
