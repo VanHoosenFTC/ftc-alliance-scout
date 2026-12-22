@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { API_BASE, ApiError, createClient } from "../src/ftc.js";
 import {
-  STREAM_MAX_RESOLVE, WATCH_LEAD_IN, allianceTeams, computeOpr, eventStatus, eventSummary, eventVideos, eventYoutubeIds, isScored,
-  matchInstant, npQualAlliances, parseDate, solveLinear, teamEvent, teamInfo, teamSummary, todayUtc, watchUrl,
-  youtubeId,
+  RECORDING_GAP_THRESHOLD, STREAM_MAX_RESOLVE, WATCH_LEAD_IN, allianceTeams, computeOpr, eventStatus, eventSummary,
+  eventVideos, eventYoutubeIds, isScored, matchInstant, npQualAlliances, parseDate, parseDuration, solveLinear,
+  streamSpans, teamEvent, teamInfo, teamSummary, todayUtc, watchUrl, youtubeId,
 } from "../src/summary.js";
 import {
   EVENT_FUTURE, EVENT_PAST, MATCHES, TODAY, fakeApi, match, matchScore, scheduled, serveUpstream,
@@ -711,6 +711,85 @@ describe("youtube watch links", () => {
     expect(watchUrl(start + 180e3, live, start + 120e3)).toBeNull(); // in the future of the stream
   });
 
+  it("parseDuration reads strict ISO 8601 durations as whole seconds", () => {
+    expect(parseDuration("PT10H24M50S")).toBe(37490);
+    expect(parseDuration("PT45S")).toBe(45);
+    expect(parseDuration("PT1H")).toBe(3600);
+    expect(parseDuration("PT2M")).toBe(120);
+    expect(parseDuration("P1DT2H")).toBe(93600);
+    expect(parseDuration("P1D")).toBe(86400);
+    expect(parseDuration("P0D")).toBe(0);
+  });
+
+  it("parseDuration is null for anything else", () => {
+    for (const bad of [undefined, null, 37490, "", "P", "PT", "P1DT", "PT1.5S", "PT10H24M50.5S", "P1W", "P1Y",
+      "P1M", "pt45s", "PT45s", "PT45S ", "PT45Sx", " PT45S", "PT1S2M", "T45S"]) {
+      expect(parseDuration(bad)).toBeNull();
+    }
+  });
+
+  describe("recording gaps", () => {
+    // USMIMIQ2: YouTube left about 38 minutes of the livestream out of the recording
+    const LIVE = { actualStartTime: "2026-11-21T12:51:41Z", actualEndTime: "2026-11-21T23:54:21Z" };
+    const item = (duration, details = LIVE) => ({ id: ID, liveStreamingDetails: details,
+      ...(duration === undefined ? {} : { contentDetails: { duration } }) });
+    const q6 = matchInstant("2026-11-21T11:34:35", "America/New_York");
+    const url = (t) => `https://www.youtube.com/watch?v=${ID}&t=${t}s`;
+    const start = Date.parse(LIVE.actualStartTime);
+    const end = Date.parse(LIVE.actualEndTime);
+
+    it("USMIMIQ2 regression: Q6 counts back from actualEndTime - duration", () => {
+      const streams = streamSpans([item("PT10H24M50S")], [ID]);
+      expect(streams).toEqual([{ id: ID, start, end, ref: end - 37490e3, duration: 37490, gap: 2270 }]);
+      expect(watchUrl(q6, streams)).toMatch(/&t=11094s$/);
+    });
+
+    it("no gap: a duration equal to the live time gives today's offset", () => {
+      const streams = streamSpans([item("PT11H2M40S")], [ID]);
+      expect(streams[0].ref).toBe(start);
+      expect(watchUrl(q6, streams)).toBe(url(13364));
+      expect(watchUrl(q6, streamSpans([item(undefined)], [ID]))).toBe(url(13364));
+    });
+
+    it("still live: no actualEndTime counts from actualStartTime", () => {
+      const streams = streamSpans([item("PT1H", { actualStartTime: LIVE.actualStartTime })], [ID]);
+      expect(streams[0]).toEqual({ id: ID, start, end: null, ref: start, duration: null });
+      expect(watchUrl(start + 7200e3, streams, start + 9000e3)).toBe(url(7190));
+    });
+
+    it("a gap at or below RECORDING_GAP_THRESHOLD counts from actualStartTime; one second more does not", () => {
+      expect(RECORDING_GAP_THRESHOLD).toBe(60);
+      expect(watchUrl(q6, streamSpans([item("PT11H1M40S")], [ID]))).toBe(url(13364)); // exactly 60 s
+      expect(watchUrl(q6, streamSpans([item("PT11H2M10S")], [ID]))).toBe(url(13364)); // 30 s
+      const over = streamSpans([item("PT11H1M39S")], [ID]); // 61 s
+      expect(over[0].ref).toBe(start + 61e3);
+      expect(watchUrl(q6, over)).toBe(url(13303));
+    });
+
+    it("a match outside the recording gets null", () => {
+      const streams = streamSpans([item("PT10H24M50S")], [ID]);
+      // inside the live span but before the recording's end-reference start (13:29:31Z)
+      expect(watchUrl(Date.parse("2026-11-21T13:00:00Z"), streams)).toBeNull();
+      expect(watchUrl(end - 37490e3 - 1000, streams)).toBeNull();
+      expect(watchUrl(end - 37490e3, streams)).toBe(url(0));
+      expect(watchUrl(end, streams)).toBe(url(37480));
+      // after the recording ends: raw above the known duration
+      const short = [{ id: ID, start, end, ref: start, duration: 600 }];
+      expect(watchUrl(start + 600e3, short)).toBe(url(590));
+      expect(watchUrl(start + 601e3, short)).toBeNull();
+    });
+
+    it("a missing, malformed or zero duration falls back to actualStartTime", () => {
+      for (const duration of [undefined, "", "PT10H24M50.5S", "10:24:50", 37490, "P0D", "PT0S"]) {
+        const streams = streamSpans([item(duration)], [ID]);
+        expect(streams[0].ref).toBe(start);
+        expect(watchUrl(q6, streams)).toBe(url(13364));
+      }
+      const badEnd = streamSpans([item("PT1H", { ...LIVE, actualEndTime: "not a time" })], [ID]);
+      expect(badEnd[0]).toEqual({ id: ID, start, end: null, ref: start, duration: null });
+    });
+  });
+
   describe("eventSummary", () => {
     const DAY1 = { id: ID, liveStreamingDetails: {
       actualStartTime: "2026-10-31T13:00:00Z", actualEndTime: "2026-10-31T22:00:00Z" } };
@@ -813,6 +892,49 @@ describe("youtube watch links", () => {
         await teamSummary(api, 2026, 1, TODAY);
         await eventSummary(api, 2026, { ...EVENT_FUTURE, liveStreamUrl: FIMAV }, 1, TODAY);
         expect(api.resolveStream).not.toHaveBeenCalled();
+      });
+    });
+
+    describe("recording gap log", () => {
+      const live = { actualStartTime: "2026-11-21T12:51:41Z", actualEndTime: "2026-11-21T23:54:21Z" };
+      const gapped = { ...ev, code: "USMIMIQ2", timezone: "America/New_York", dateStart: "2026-11-21T00:00:00",
+        dateEnd: "2026-11-21T00:00:00" };
+      const q6 = timed("2026-11-21T11:34:35", { description: "Q6" });
+      const gapLines = (log) => log.mock.calls.map(([line]) => JSON.parse(line))
+        .filter((l) => l.msg === "YouTube recording gap");
+
+      it("logs one line per gapped video with its gapSeconds, and gives Q6 its end-referenced link", async () => {
+        const log = vi.spyOn(console, "log").mockImplementation(() => {});
+        try {
+          const api = fakeApi({ matches: [q6], videos: [
+            { id: ID, liveStreamingDetails: live, contentDetails: { duration: "PT10H24M50S" } },
+            { id: ID2, liveStreamingDetails: live, contentDetails: { duration: "PT11H2M40S" } },
+          ] });
+          const s = await eventSummary(api, 2026, gapped, 1, TODAY);
+          expect(s.matches[0].watchUrl).toBe(`https://www.youtube.com/watch?v=${ID}&t=11094s`);
+          expect(gapLines(log)).toEqual([
+            { msg: "YouTube recording gap", event: "USMIMIQ2", video: ID, gapSeconds: 2270 }]);
+        } finally {
+          log.mockRestore();
+        }
+      });
+
+      it("rounds gapSeconds and writes nothing for an ungapped video", async () => {
+        const log = vi.spyOn(console, "log").mockImplementation(() => {});
+        try {
+          const frac = { ...live, actualEndTime: "2026-11-21T23:54:21.600Z" };
+          await eventSummary(fakeApi({ matches: [q6], videos: [
+            { id: ID, liveStreamingDetails: frac, contentDetails: { duration: "PT10H24M50S" } }] }),
+          2026, gapped, 1, TODAY);
+          expect(gapLines(log).map((l) => l.gapSeconds)).toEqual([2271]);
+          log.mockClear();
+          await eventSummary(fakeApi({ matches: [q6], videos: [
+            { id: ID, liveStreamingDetails: live, contentDetails: { duration: "PT11H2M40S" } }] }),
+          2026, gapped, 1, TODAY);
+          expect(log).not.toHaveBeenCalled();
+        } finally {
+          log.mockRestore();
+        }
       });
     });
 

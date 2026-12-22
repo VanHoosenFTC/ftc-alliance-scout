@@ -127,6 +127,8 @@ export function eventVideos(ev) {
 
 // Seconds a Watch link starts before the match's actualStartTime
 export const WATCH_LEAD_IN = 10;
+// Seconds a recording must be shorter than its live time before offsets count back from actualEndTime
+export const RECORDING_GAP_THRESHOLD = 60;
 // Most redirecting stream links resolved per event (each needs 5 subrequests left)
 export const STREAM_MAX_RESOLVE = 3;
 
@@ -171,27 +173,47 @@ export function matchInstant(time, timeZone) {
   }
 }
 
+/** Whole seconds in a strict ISO 8601 duration P[nD][T[nH][nM][nS]] (integer parts), else null. */
+export function parseDuration(value) {
+  const m = typeof value === "string" && /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(value);
+  if (!m || value === "P" || value.endsWith("T")) return null;
+  const [d = 0, h = 0, mi = 0, sec = 0] = m.slice(1).map((x) => Number(x ?? 0));
+  return ((d * 24 + h) * 60 + mi) * 60 + sec;
+}
+
 /**
  * The Watch link for a match starting at matchMs: the first stream (in order) whose span holds it, opened
- * WATCH_LEAD_IN seconds early. streams are { id, start, end } in epoch ms; a null end is still live until now.
+ * WATCH_LEAD_IN seconds early. streams are { id, start, end, ref, duration } in epoch ms; a null end is still
+ * live until now. Offsets count from ref (start when absent); with a known duration (seconds), a match outside
+ * the recording gets null.
  */
 export function watchUrl(matchMs, streams, now = Date.now()) {
   if (matchMs === null) return null;
   const stream = streams.find((s) => s.start <= matchMs && matchMs <= (s.end ?? now));
   if (!stream) return null;
-  const offset = Math.max(0, Math.floor((matchMs - stream.start) / 1000) - WATCH_LEAD_IN);
-  return `https://www.youtube.com/watch?v=${stream.id}&t=${offset}s`;
+  const raw = Math.floor((matchMs - (stream.ref ?? stream.start)) / 1000);
+  if (raw < 0 || (stream.duration != null && raw > stream.duration)) return null;
+  return `https://www.youtube.com/watch?v=${stream.id}&t=${Math.max(0, raw - WATCH_LEAD_IN)}s`;
 }
 
-/** The streams of videos.list items for ids, in ids order; items without an actualStartTime are left out. */
-function streamSpans(items, ids) {
+/**
+ * The streams of videos.list items for ids, in ids order; items without an actualStartTime are left out. A
+ * recording more than RECORDING_GAP_THRESHOLD seconds shorter than its ended live span counts offsets back from
+ * actualEndTime (ref = end - duration) and has gap set; every other stream counts from actualStartTime.
+ */
+export function streamSpans(items, ids) {
   const spans = [];
   for (const item of items) {
     const details = item?.liveStreamingDetails || {};
     const start = Date.parse(details.actualStartTime);
     if (!ids.includes(item?.id) || Number.isNaN(start)) continue;
-    const end = details.actualEndTime ? Date.parse(details.actualEndTime) : null;
-    spans.push({ id: item.id, start, end: Number.isNaN(end) ? null : end });
+    const parsed = details.actualEndTime ? Date.parse(details.actualEndTime) : null;
+    const end = Number.isNaN(parsed) ? null : parsed;
+    const span = { id: item.id, start, end, ref: start, duration: null };
+    const duration = parseDuration(item.contentDetails?.duration);
+    const gap = end !== null && duration > 0 ? (end - start) / 1000 - duration : 0;
+    if (gap > RECORDING_GAP_THRESHOLD) Object.assign(span, { ref: end - duration * 1000, duration, gap });
+    spans.push(span);
   }
   return spans.sort((x, y) => ids.indexOf(x.id) - ids.indexOf(y.id));
 }
@@ -385,6 +407,10 @@ export async function eventSummary(api, season, ev, team, today) {
     const items = ids.length ? await api.videos(ids) : null;
     if (items) {
       const streams = streamSpans(items, ids);
+      for (const { id, gap } of streams) {
+        if (gap) console.log(JSON.stringify({ msg: "YouTube recording gap", event: code, video: id,
+          gapSeconds: Math.round(gap) }));
+      }
       for (const [entry, time] of starts) entry.watchUrl = watchUrl(matchInstant(time, ev.timezone), streams);
     }
   }
