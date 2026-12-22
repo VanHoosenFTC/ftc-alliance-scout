@@ -1,11 +1,12 @@
-// ftc-alliance-scout Worker: the /api/* routes, plus the scheduled team-list and OPR walks into KV;
-// everything else is served from static/ by Workers assets.
+// ftc-alliance-scout Worker: the /api/* routes, plus the scheduled team-list and OPR walks and the TOA event map
+// into KV; everything else is served from static/ by Workers assets.
 
 import { adminPage, safeEqual } from "./admin.js";
 import { ApiError, config, createClient } from "./ftc.js";
 import { oprHistory, refreshOprRanks, seasonOprRank } from "./opr.js";
 import { teamEvent, teamInfo, teamSummary } from "./summary.js";
 import { refreshTeamList, searchTeams } from "./teams.js";
+import { refreshToaMap } from "./toa.js";
 
 function json(status, payload) {
   return new Response(JSON.stringify(payload), {
@@ -101,15 +102,29 @@ async function runOprRanks(env, api, calls) {
   console.log(JSON.stringify({ task: "opr-rank", ...result, ms: Date.now() - started }));
 }
 
+/** One scheduled run of the TOA event map step, with one JSON log line; it never throws. */
+async function runToaMap(env, api, calls) {
+  const started = Date.now();
+  let result;
+  try {
+    const cfg = config(env);
+    result = await refreshToaMap(api, env.TEAM_LIST, cfg.seasons, cfg.toaKey, calls);
+  } catch {
+    result = { season: null, status: "error", events: 0, error: null }; // a KV or other unexpected error
+  }
+  console.log(JSON.stringify({ task: "toa-map", ...result, ms: Date.now() - started }));
+}
+
 /**
- * The cron: both walks share one client, so together they stay within MAX_OUTBOUND subrequests. Its call
- * list feeds each walk's lastRun record.
+ * The cron: both walks, then the TOA event map step, share one client, so together they stay within MAX_OUTBOUND
+ * subrequests; the TOA step runs last and gets what the walks leave. Its call list feeds each walk's lastRun record.
  */
 async function runScheduled(env) {
   const calls = [];
   const api = createClient(env, undefined, calls);
   await runTeamList(env, api, calls);
   await runOprRanks(env, api, calls);
+  await runToaMap(env, api, calls);
 }
 
 /** The hidden admin view: a GET of exactly /api/<ADMIN_PATH>, and only when the secret is set. */

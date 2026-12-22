@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   API_BASE, ApiError, LIVE_RECHECK, MAX_OUTBOUND, STREAM_MAX_HOPS, STREAM_PAGE_MAX_BYTES, STREAM_PAGE_MAX_IDS, STREAM_TIMEOUT_MS,
   SUPPORTED_SEASONS, TOA_BASE, TOA_ORIGIN, YOUTUBE_MAX_IDS, YOUTUBE_VIDEOS, buildUrl, config, createClient,
-  pageYoutubeIds, toaSeasonKey, toaVideoUrl,
+  pageYoutubeIds, toaEventMap, toaSeasonKey, toaVideoUrl,
 } from "../src/ftc.js";
 import { FIMAV_CMP_PAGE, FIMAV_WF_PAGE, FakeKV } from "./fixtures.js";
 
@@ -1209,5 +1209,123 @@ describe("TOA match videos", () => {
     expect(await mid.toaMatches(2026, "USMISECMPWF")).toBeNull();
     expect(fetch.mock.calls.at(-1)[0]).toBe(EVENT_LIST); // the mapping ran, the matches step was skipped
     expect(mid.remaining()).toBe(2);
+  });
+
+  describe("TOA event map", () => {
+    const MAP = { season: 2026, updatedAt: 1, events: { USMISECMPWF: "2627-FIM-SECMP2", USBADKEY: "bad key!" } };
+    const mapKv = (value = MAP) => new FakeKV({ "toa:2026": JSON.stringify(value) });
+
+    it("toaEventMap keeps the season's single, valid events by uppercased first_event_code", () => {
+      expect(toaEventMap(EVENTS, 2026)).toEqual({ USMISECMPWF: "2627-FIM-SECMP2", USMISECMP: "2627-FIM-SECMP" });
+      expect(toaEventMap(EVENTS, 2025)).toEqual({ USMISECMPWF: "2526-FIM-SECMP2" });
+      // a valid and an invalid key on one code is still ambiguous: counted before the key check
+      expect(toaEventMap([{ event_key: "2627-A", season_key: "2627", first_event_code: "abc" },
+        { event_key: "bad key!", season_key: "2627", first_event_code: "ABC" }, null,
+        { event_key: 42, season_key: "2627", first_event_code: "NUM" }], 2026)).toEqual({});
+      expect(toaEventMap([], 2026)).toEqual({});
+    });
+
+    it("toaEventMap fetches the season list once, uncached, on 1 subrequest", async () => {
+      const fetch = serve({ [EVENT_LIST]: Response.json(EVENTS) });
+      const match = vi.spyOn(caches.default, "match");
+      const calls = [];
+      const client = createClient(TOA, undefined, calls);
+      expect(await client.toaEventMap(2026)).toEqual({ USMISECMPWF: "2627-FIM-SECMP2", USMISECMP: "2627-FIM-SECMP" });
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([EVENT_LIST]);
+      expect(fetch.mock.calls[0][1].headers).toEqual({ "X-TOA-Key": KEY, "X-Application-Origin": TOA_ORIGIN,
+        Accept: "application/json", "User-Agent": "ftc-alliance-scout" });
+      expect(fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+      expect(match).not.toHaveBeenCalled();
+      expect(caches.default.puts).toEqual([]);
+      expect(calls.map(({ path, cache, status }) => ({ path, cache, status })))
+        .toEqual([{ path: "toa:event?season_key=2627", cache: "miss", status: 200 }]);
+      expect(client.remaining()).toBe(MAX_OUTBOUND - 1);
+    });
+
+    it("toaEventMap is null with no key or no budget, with no fetch and no calls entry", async () => {
+      const fetch = serve({ [API_BASE + "/x"]: () => Response.json({}) });
+      const calls = [];
+      expect(await createClient(ENV, undefined, calls).toaEventMap(2026)).toBeNull();
+      const spent = createClient(TOA, undefined, calls);
+      for (let i = 0; i < MAX_OUTBOUND; i++) await spent("x", undefined, { cache: false });
+      calls.length = 0;
+      expect(await spent.toaEventMap(2026)).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(MAX_OUTBOUND);
+      expect(calls).toEqual([]);
+    });
+
+    for (const [label, answer, status] of [
+      ["500", () => new Response("oops", { status: 500 }), 500],
+      ["429", () => new Response(`slow down ${KEY}`, { status: 429 }), 429],
+      ["non-array body", () => Response.json({ events: [] }), 200],
+      ["unparseable body", () => new Response("<html>"), 200],
+      ["network error", () => { throw new TypeError("network down"); }, null],
+    ]) {
+      it(`toaEventMap is null on a ${label}, with no Cache API call`, async () => {
+        serve({ [EVENT_LIST]: answer });
+        const match = vi.spyOn(caches.default, "match");
+        const calls = [];
+        expect(await createClient(TOA, undefined, calls).toaEventMap(2026)).toBeNull();
+        expect(match).not.toHaveBeenCalled();
+        expect(caches.default.puts).toEqual([]);
+        expect(calls.map((c) => c.status)).toEqual([status]);
+        expect(JSON.stringify(calls)).not.toContain(KEY);
+      });
+    }
+
+    it("a map hit skips the mapping step: one TOA fetch, the matches", async () => {
+      const fetch = serve({ [MATCH_LIST]: Response.json(MATCHES_TOA) });
+      const kv = mapKv();
+      const calls = [];
+      const client = createClient({ ...TOA, TEAM_LIST: kv }, undefined, calls);
+      const items = await client.toaMatches(2026, "usmisecmpwf", { final: true });
+      expect(items).toHaveLength(5);
+      expect(items[0]).toEqual({ level: "Qual", series: 0, number: 10, play: 1, red: [1, 2], blue: [3, 4],
+        url: `https://www.youtube.com/watch?v=${VID}&t=22927s` });
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([MATCH_LIST]);
+      expect(kv.reads).toEqual(["toa:2026"]);
+      expect(caches.default.puts.map(([req]) => req.url)).toEqual([MATCH_CACHE]);
+      expect(calls.map((c) => c.path)).toEqual(["toa:event/2627-FIM-SECMP2/matches"]);
+      expect(client.remaining()).toBe(MAX_OUTBOUND - 3);
+    });
+
+    it("a map without the code, or with a bad key for it, gives null with no fetch and no cache call", async () => {
+      const fetch = respond();
+      const match = vi.spyOn(caches.default, "match");
+      for (const code of ["USMIXXX", "USBADKEY", "constructor"]) {
+        const calls = [];
+        const client = createClient({ ...TOA, TEAM_LIST: mapKv() }, undefined, calls);
+        expect(await client.toaMatches(2026, code, { final: true })).toBeNull();
+        expect(calls).toEqual([]);
+        expect(client.remaining()).toBe(MAX_OUTBOUND);
+      }
+      expect(fetch).not.toHaveBeenCalled();
+      expect(match).not.toHaveBeenCalled();
+    });
+
+    for (const [label, kv] of [
+      ["no binding", () => undefined],
+      ["a throwing get", () => ({ get: vi.fn(async () => { throw new Error("kv down"); }) })],
+      ["no toa:2026 key", () => new FakeKV({ "toa:2025": JSON.stringify(MAP) })],
+      ["a null value", () => new FakeKV({ "toa:2026": "null" })],
+      ["no events object", () => mapKv({ season: 2026, updatedAt: 1 })],
+      ["an events array", () => mapKv({ season: 2026, updatedAt: 1, events: ["2627-FIM-SECMP2"] })],
+    ]) {
+      it(`${label} falls back to the mapping step as before`, async () => {
+        const fetch = ok();
+        const calls = [];
+        const client = createClient({ ...TOA, TEAM_LIST: kv() }, undefined, calls);
+        expect(await client.toaMatches(2026, "USMISECMPWF", { final: true })).toHaveLength(5);
+        expect(fetch.mock.calls.map(([url]) => url)).toEqual([EVENT_LIST, MATCH_LIST]);
+        expect(caches.default.puts.map(([req]) => req.url)).toEqual([EVENT_CACHE, MATCH_CACHE]);
+        expect(calls.map((c) => c.path)).toEqual(["toa:event?season_key=2627", "toa:event/2627-FIM-SECMP2/matches"]);
+      });
+    }
+
+    it("no key: no KV read", async () => {
+      const kv = mapKv();
+      expect(await createClient({ ...ENV, TEAM_LIST: kv }).toaMatches(2026, "USMISECMPWF")).toBeNull();
+      expect(kv.reads).toEqual([]);
+    });
   });
 });

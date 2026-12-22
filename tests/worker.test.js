@@ -7,6 +7,7 @@ import {
 } from "./fixtures.js";
 import { OPR_EVENTS_PER_RUN, OPR_WALK_VERSION } from "../src/opr.js";
 import { eventSummary } from "../src/summary.js";
+import { TOA_MAP_REFRESH } from "../src/toa.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
 
@@ -748,7 +749,7 @@ describe("season OPR rank", () => {
     }
   });
 
-  it("a scheduled run logs a team-list line, then an opr-rank line with exactly the documented keys", async () => {
+  it("a scheduled run logs a team-list line, an opr-rank line with exactly the documented keys, then toa-map", async () => {
     serveUpstream(async (path, params) => {
       if (path === "2026/teams") return { teams: [team(1)], pageTotal: 1 };
       if (path === "2026/events") return { events: [EVENT_PAST] };
@@ -758,7 +759,7 @@ describe("season OPR rank", () => {
     const kv = new FakeKV();
     await runScheduled(env({ FTC_API_USERNAME: "scout-user", FTC_API_TOKEN: "sekret-token", TEAM_LIST: kv }));
     const lines = logLines();
-    expect(lines.map((l) => l.task)).toEqual(["team-list", "opr-rank"]);
+    expect(lines.map((l) => l.task)).toEqual(["team-list", "opr-rank", "toa-map"]);
     expect(Object.keys(lines[1])).toEqual(["task", "season", "status", "events", "eventsLeft", "teams", "error",
       "ms"]);
     expect(lines[1]).toMatchObject({ season: 2026, status: "done", events: 1, eventsLeft: 0, teams: 5, error: null });
@@ -813,7 +814,7 @@ describe("season OPR rank", () => {
     expect(urls.filter((u) => u.endsWith("/2026/events"))).toHaveLength(1);
     expect(urls.filter((u) => u.includes("/matches/"))).toHaveLength(OPR_EVENTS_PER_RUN);
     expect(logLines().map((l) => [l.task, l.status, l.events])).toEqual([["team-list", "fresh", undefined],
-      ["opr-rank", "partial", OPR_EVENTS_PER_RUN]]);
+      ["opr-rank", "partial", OPR_EVENTS_PER_RUN], ["toa-map", "off", 0]]);
     expect((await kv.get("opr:2026:walk", "json")).lastRun).toMatchObject({ events: OPR_EVENTS_PER_RUN,
       ftcCalls: OPR_EVENTS_PER_RUN + 1, kvWrites: 2 });
   });
@@ -825,9 +826,154 @@ describe("season OPR rank", () => {
     await runScheduled(env({ TEAM_LIST: broken }));
     const lines = logLines();
     expect(lines.map((l) => [l.task, l.status, l.error])).toEqual([["team-list", "error", 503],
-      ["opr-rank", "error", 503], ["team-list", "error", null], ["opr-rank", "error", null]]);
+      ["opr-rank", "error", 503], ["toa-map", "off", null], ["team-list", "error", null], ["opr-rank", "error", null],
+      ["toa-map", "off", null]]);
     expect(lines[1]).toMatchObject({ season: null, events: 0 });
     expect(JSON.stringify(lines)).not.toContain("kv down");
+  });
+});
+
+describe("scheduled TOA event map", () => {
+  const TOA_KEY = "SECRET_TOA_KEY_MAP";
+  const list = (season) => `${TOA_BASE}/event?season_key=${String(season % 100) + String((season + 1) % 100)}`;
+  const TOA_EVENTS = [
+    { event_key: "2627-FIM-Q1", season_key: "2627", first_event_code: "usmiq1" },
+    { event_key: "2627-FIM-Q2", season_key: "2627", first_event_code: "USMIQ2" },
+    { event_key: "2627-A-DUP1", season_key: "2627", first_event_code: "USDUP" },
+    { event_key: "2627-A-DUP2", season_key: "2627", first_event_code: "USDUP" },
+    { event_key: "2526-FIM-Q1", season_key: "2526", first_event_code: "USMIQ1" },
+  ];
+  const fresh = (season, updatedAt = Date.now()) => [`toa:${season}`,
+    JSON.stringify({ season, updatedAt, events: { OLD: `${season}-OLD` } })];
+  /** Both walks idle (a fresh team list, every OPR season complete), plus `entries`. */
+  const idleKv = (entries = []) => new FakeKV({ ...OPR_IDLE,
+    "teams:2026": JSON.stringify({ loadedAt: Date.now(), teams: [trimTeam(team(1))] }), ...Object.fromEntries(entries) });
+  /** fetch answering TOA URLs from toa(url) and failing on anything else; returns the mock. */
+  function serveToa(toa) {
+    const fetch = vi.fn(async (url) => {
+      if (String(url).startsWith(TOA_BASE)) return toa(String(url));
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal("fetch", fetch);
+    return fetch;
+  }
+  const toaKeys = (kv, kind) => (kind === "reads" ? kv.reads : kv.writes.map(([, key]) => key))
+    .filter((k) => k.startsWith("toa:"));
+
+  it("a missing map is fetched once and written once as { season, updatedAt, events }, ambiguous codes left out", async () => {
+    const fetch = serveToa(() => Response.json(TOA_EVENTS));
+    const kv = idleKv();
+    const before = Date.now();
+    await runScheduled(env({ FTC_API_USERNAME: "scout-user", FTC_API_TOKEN: "sekret-token", TOA_API_KEY: TOA_KEY,
+      TEAM_LIST: kv }));
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([list(2026)]);
+    expect(toaKeys(kv, "writes")).toEqual(["toa:2026"]);
+    const stored = JSON.parse(kv.store.get("toa:2026"));
+    expect(Object.keys(stored)).toEqual(["season", "updatedAt", "events"]);
+    expect(stored).toEqual({ season: 2026, updatedAt: stored.updatedAt,
+      events: { USMIQ1: "2627-FIM-Q1", USMIQ2: "2627-FIM-Q2" } });
+    expect(stored.updatedAt).toBeGreaterThanOrEqual(before);
+    const lines = logLines();
+    expect(lines.map((l) => l.task)).toEqual(["team-list", "opr-rank", "toa-map"]);
+    const last = lines.at(-1);
+    expect(Object.keys(last)).toEqual(["task", "season", "status", "events", "error", "ms"]);
+    expect(last).toEqual({ task: "toa-map", season: 2026, status: "done", events: 2, error: null, ms: last.ms });
+    expect(typeof last.ms).toBe("number");
+    const text = JSON.stringify(lines);
+    for (const secret of [TOA_KEY, "scout-user", "sekret-token", btoa("scout-user:sekret-token")]) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  it("with every map fresh a run is idle: no TOA fetch and no toa: write", async () => {
+    const fetch = serveToa(() => { throw new Error("no TOA call expected"); });
+    const kv = idleKv([fresh(2026), fresh(2025), fresh(2024)]);
+    await runScheduled(env({ TOA_API_KEY: TOA_KEY, TEAM_LIST: kv }));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(toaKeys(kv, "reads")).toEqual(["toa:2026", "toa:2025", "toa:2024"]);
+    expect(toaKeys(kv, "writes")).toEqual([]);
+    expect(logLines().at(-1)).toMatchObject({ task: "toa-map", season: null, status: "idle", events: 0, error: null });
+  });
+
+  it("the newest due season is refreshed: a missing 2025 after a fresh 2026, a stale or malformed 2026 first", async () => {
+    let fetch = serveToa(() => Response.json(TOA_EVENTS));
+    let kv = idleKv([fresh(2026), fresh(2024)]);
+    await runScheduled(env({ TOA_API_KEY: TOA_KEY, TEAM_LIST: kv }));
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([list(2025)]);
+    expect(JSON.parse(kv.store.get("toa:2025")).events).toEqual({ USMIQ1: "2526-FIM-Q1" });
+    expect(toaKeys(kv, "writes")).toEqual(["toa:2025"]);
+    expect(logLines().at(-1)).toMatchObject({ season: 2025, status: "done", events: 1 });
+
+    for (const stale of [fresh(2026, Date.now() - TOA_MAP_REFRESH * 1000), ["toa:2026", JSON.stringify({ events: {} })],
+      ["toa:2026", JSON.stringify({ updatedAt: "now" })], ["toa:2026", "null"]]) {
+      fetch = serveToa(() => Response.json(TOA_EVENTS));
+      kv = idleKv([stale]);
+      await runScheduled(env({ TOA_API_KEY: TOA_KEY, TEAM_LIST: kv }));
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([list(2026)]);
+      expect(toaKeys(kv, "writes")).toEqual(["toa:2026"]);
+      expect(logLines().at(-1)).toMatchObject({ season: 2026, status: "done", events: 2 });
+    }
+  });
+
+  for (const [label, answer, error] of [
+    ["429", () => new Response(`slow down ${TOA_KEY}`, { status: 429 }), 429],
+    ["500", () => new Response("oops", { status: 500 }), 500],
+    ["network error", () => { throw new TypeError("network down"); }, null],
+    ["non-array body", () => Response.json({ events: [] }), null],
+  ]) {
+    it(`a TOA ${label} keeps the old map byte-identical and logs status error`, async () => {
+      serveToa(answer);
+      const [key, old] = fresh(2026, 0);
+      const kv = idleKv([[key, old]]);
+      await runScheduled(env({ TOA_API_KEY: TOA_KEY, TEAM_LIST: kv }));
+      expect(kv.store.get("toa:2026")).toBe(old);
+      expect(toaKeys(kv, "writes")).toEqual([]);
+      const lines = logLines();
+      expect(lines.at(-1)).toMatchObject({ task: "toa-map", season: 2026, status: "error", events: 0, error });
+      expect(JSON.stringify(lines)).not.toContain(TOA_KEY);
+    });
+  }
+
+  it("without TOA_API_KEY there is no TOA fetch and no toa: read or write, and the line says off", async () => {
+    const fetch = serveToa(() => { throw new Error("no TOA call expected"); });
+    const kv = idleKv();
+    await runScheduled(env({ TOA_API_KEY: "", TEAM_LIST: kv }));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(toaKeys(kv, "reads")).toEqual([]);
+    expect(toaKeys(kv, "writes")).toEqual([]);
+    expect(logLines().at(-1)).toEqual(expect.objectContaining({ task: "toa-map", season: null, status: "off",
+      events: 0, error: null }));
+  });
+
+  it("when the walks use up the budget, the step logs no-budget with no TOA fetch", async () => {
+    const events = Array.from({ length: 2 * OPR_EVENTS_PER_RUN }, (_, i) => ({ ...EVENT_PAST, code: `EV${i}` }));
+    const teams = pagedTeams(Array.from({ length: 100 }, (_, i) => [team(1000 + i)]), 100);
+    const fetch = serveUpstream(async (path, params) => {
+      if (path === "2026/events") return { events };
+      if (path.startsWith("2026/matches/")) return { matches: MATCHES };
+      return teams(path, params);
+    });
+    const kv = new FakeKV();
+    await runScheduled(env({ TOA_API_KEY: TOA_KEY, TEAM_LIST: kv }));
+    expect(fetch).toHaveBeenCalledTimes(50);
+    expect(fetch.mock.calls.some(([url]) => String(url).startsWith(TOA_BASE))).toBe(false);
+    expect(toaKeys(kv, "writes")).toEqual([]);
+    expect(logLines().at(-1)).toMatchObject({ task: "toa-map", season: 2026, status: "no-budget", events: 0,
+      error: null });
+  });
+
+  it("a KV error is logged as status error with error null and never thrown", async () => {
+    serveToa(() => { throw new Error("no TOA call expected"); });
+    const kv = idleKv();
+    const get = kv.get.bind(kv);
+    kv.get = vi.fn(async (key, type) => {
+      if (key.startsWith("toa:")) throw new Error("kv down");
+      return get(key, type);
+    });
+    await runScheduled(env({ TOA_API_KEY: TOA_KEY, TEAM_LIST: kv }));
+    const last = logLines().at(-1);
+    expect(last).toMatchObject({ task: "toa-map", season: null, status: "error", events: 0, error: null });
+    expect(JSON.stringify(last)).not.toContain("kv down");
   });
 });
 

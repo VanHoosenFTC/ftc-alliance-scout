@@ -100,6 +100,25 @@ export function toaSeasonKey(season) {
 }
 
 /**
+ * TOA's season event list as { CODE: eventKey }: only the season's events with a string first_event_code, the code
+ * uppercased. A code several events share, or whose one event_key isn't a valid key, is left out.
+ */
+export function toaEventMap(events, season) {
+  const seasonKey = toaSeasonKey(season);
+  const found = new Map(); // code → its events' keys
+  for (const e of events) {
+    if (e?.season_key !== seasonKey || typeof e.first_event_code !== "string") continue;
+    const code = e.first_event_code.toUpperCase();
+    found.set(code, [...(found.get(code) ?? []), e.event_key]);
+  }
+  const map = {};
+  for (const [code, keys] of found) {
+    if (keys.length === 1 && typeof keys[0] === "string" && TOA_EVENT_KEY.test(keys[0])) map[code] = keys[0];
+  }
+  return map;
+}
+
+/**
  * A TOA video_url rebuilt as https://www.youtube.com/watch?v=<id>&t=<seconds>s, or null. The value must be an https:
  * URL youtubeId accepts, with a whole-seconds time in t (else start); every other parameter and the fragment are dropped.
  */
@@ -349,8 +368,10 @@ export function createClient(env, ctx, calls) {
 
   /**
    * The Orange Alliance matches of an FTC event that have a valid video, as trimmed items
-   * { level, series, number, play, red, blue, url }, or null: it never throws. null with no key. Two cached steps,
-   * each skipped (null) with fewer than 3 subrequests left: the TOA event key, found by first_event_code in the
+   * { level, series, number, play, red, blue, url }, or null: it never throws. null with no key. The TOA event key
+   * comes from the cron's `toa:<season>` map in TEAM_LIST when it has an events object (null when the code isn't in
+   * it). Only when that map is missing or can't be read, two cached steps run, else just the second, each skipped
+   * (null) with fewer than 3 subrequests left: the TOA event key, found by first_event_code in the
    * season's event list and cached as { key } (key null when no event or several match), for CACHE_TTL_FINAL once
    * found, else CACHE_TTL_FINAL with opts.final, else CACHE_TTL; then that event's matches, cached trimmed for
    * CACHE_TTL_FINAL with opts.final, else CACHE_TTL. A failed fetch or a bad body makes its step return null with
@@ -360,19 +381,20 @@ export function createClient(env, ctx, calls) {
     if (!toaKey) return null;
     const seasonKey = toaSeasonKey(season);
     const upper = String(code).toUpperCase();
-    const mapping = await toaStep(
-      `${TOA_CACHE_BASE}/event?season=${season}&code=${encodeURIComponent(upper)}`,
-      `toa:event?season_key=${seasonKey}`,
-      `${TOA_BASE}/event?season_key=${seasonKey}`,
-      (data) => (data.key !== null || opts.final ? cacheTtlFinal : cacheTtl),
-      (events) => {
-        const found = events.filter((e) => e?.season_key === seasonKey
-          && typeof e.first_event_code === "string" && e.first_event_code.toUpperCase() === upper);
-        const key = found.length === 1 ? found[0].event_key : null;
-        return { key: typeof key === "string" && TOA_EVENT_KEY.test(key) ? key : null };
-      },
-    );
-    const key = mapping?.key;
+    const map = await readToaMap(season);
+    let key;
+    if (map) {
+      key = Object.hasOwn(map, upper) ? map[upper] : null;
+    } else {
+      const mapping = await toaStep(
+        `${TOA_CACHE_BASE}/event?season=${season}&code=${encodeURIComponent(upper)}`,
+        `toa:event?season_key=${seasonKey}`,
+        `${TOA_BASE}/event?season_key=${seasonKey}`,
+        (data) => (data.key !== null || opts.final ? cacheTtlFinal : cacheTtl),
+        (events) => ({ key: toaEventMap(events, season)[upper] ?? null }),
+      );
+      key = mapping?.key;
+    }
     if (typeof key !== "string" || !TOA_EVENT_KEY.test(key)) return null;
     const items = await toaStep(
       `${TOA_CACHE_BASE}/matches?event=${encodeURIComponent(key)}`,
@@ -385,6 +407,36 @@ export function createClient(env, ctx, calls) {
       const url = toaVideoUrl(item?.url);
       return url !== null && url === item.url;
     }) : null;
+  };
+
+  /** The events object of the cron's `toa:<season>` map, or null when it is missing, malformed or can't be read. */
+  async function readToaMap(season) {
+    try {
+      const events = (await env.TEAM_LIST.get(`toa:${season}`, "json"))?.events;
+      return events && typeof events === "object" && !Array.isArray(events) ? events : null;
+    } catch {
+      return null; // no binding, or the read failed
+    }
+  }
+
+  /**
+   * The season's TOA event map ({ CODE: eventKey }, see toaEventMap) from one uncached GET of its event list on 1
+   * subrequest, for the cron; null with no key, no subrequest left, or on any failure: it never throws.
+   */
+  ftcGet.toaEventMap = async (season) => {
+    if (!toaKey || MAX_OUTBOUND - used < 1) return null;
+    used += 1;
+    const seasonKey = toaSeasonKey(season);
+    const entry = { path: `toa:event?season_key=${seasonKey}`, cache: "miss", status: null, ms: 0 };
+    calls?.push(entry);
+    const started = Date.now();
+    try {
+      return toaEventMap(await fetchToa(`${TOA_BASE}/event?season_key=${seasonKey}`, entry), season);
+    } catch {
+      return null; // network error, timeout, non-2xx or a bad body: no error text anywhere
+    } finally {
+      entry.ms = Date.now() - started;
+    }
   };
 
   /** One cached TOA GET reduced by trim(), on 3 reserved subrequests; null when skipped or on any failure. */
