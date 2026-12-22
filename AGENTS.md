@@ -337,11 +337,20 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   holds a one-time copy of production's `teams:<season>` because crons don't run in
   Previews (so Previews have no `opr:<season>` and `oprRank` is `null` there). Preview FTC secrets live in the Preview base config. Never point
   `previews` at production resources.
-- `package.json`: dev tools only (`wrangler`, `vitest`, `@vitest/coverage-v8`),
-  with `package-lock.json` committed.
+- `package.json`: dev tools only (`wrangler`, `vitest`, `@vitest/coverage-v8`,
+  `jsdom`), with `package-lock.json` committed.
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.
-  `app.js` holds the views and `attachTeamPicker(input, { onSelect })`, a reusable
-  team autocomplete for any text input. The team view renders from the summary
+  `app.js` is an ES module (`<script type="module" src="/app.js">`, the last element
+  in `index.html`'s `<body>`) and holds the views and `attachTeamPicker(input,
+  { onSelect })`, a reusable team autocomplete for any text input. `logic.js` holds
+  the DOM-free logic `app.js` imports with a relative path: `esc`, the formatters
+  (`fmtRecord`, `fmtNum`, `fmtInt`, `fmtDates`, `seasonLabel`, `ordinal`),
+  `isWebUrl`, `videoLinks`, `niceStep`, `seasonNumbers`, `leftOutNote`,
+  `historyLabel`, `oprChart(events, teamNumber, width)`, `historyChart(d, width)`,
+  `matchTeams(m, teamNumber)`, `predictedScores(slots)`, `allianceSum(slots, a,
+  key, floored)`, `strategyNotes(slots, a, other)` and the thresholds; it never
+  touches `document`, `window`, `localStorage` or `fetch`, so `app.js` passes in
+  `window.innerWidth`, the viewed team number and its `slots`. The team view renders from the summary
   first (header, `oprRank` line and every event card in its section), then
   requests `/api/team/:n/event/:code` for every live and completed event at once
   (none for upcoming ones); each such card shows "Loading event data…" until its
@@ -428,7 +437,13 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   outside `<main id="app">` so it shows on every view.
 - `tests/*.test.js`: Vitest tests for `src/`, with the FTC API mocked; `tests/setup.js`
   stubs `fetch` and `caches` and fails a test on any unstubbed upstream call.
-  Tests never call the real API.
+  Tests never call the real API. Front-end tests: `tests/logic.test.js` unit-tests
+  `logic.js` under node; `tests/app*.test.js` run under jsdom through the per-file
+  `// @vitest-environment jsdom` docblock (`vitest.config.js` keeps `environment:
+  "node"`). Each builds `document.body` from the real `static/index.html`, sets
+  localStorage, stubs every `/api/*` call it expects and imports `app.js` fresh
+  (`vi.resetModules()`), so boot runs again; the helpers are in `tests/dom.js`, whose
+  `mockApi` hands any other URL to the setup's failing `fetch`.
 
 ## Setup for a fresh checkout
 
@@ -472,11 +487,20 @@ This runs `npm ci` and Vitest with coverage over `src/**`. It fails if line
 coverage or branch coverage is below **90%** in any single file under `src/`, new
 files included: the minimum is per file, not on the total. It prints every file's
 coverage, and also fails if a file under `src/` wasn't measured. Every new file and
-new behaviour in `src/` needs its own tests. The front end (`static/`) isn't measured
-yet. The minimums and the measured files are set in
+new behaviour in `src/` needs its own tests. The front end (`static/`) isn't measured here
+yet (see `npm run test:static` below). The minimums and the measured files are set in
 `checks.sh`, not in `vitest.config.js`, and factory jobs can't change them.
 
 To run the tests on their own: `npm test`.
+
+```bash
+npm run test:static
+```
+
+This runs every test with coverage over `static/**/*.js` and fails if any single
+file there (`app.js`, `logic.js` and any new one) is below 90% line or branch
+coverage. `checks.sh` measures only `src/**` for now, so run it yourself after a
+front-end change.
 
 ## Conventions
 

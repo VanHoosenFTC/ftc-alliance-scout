@@ -4,10 +4,12 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
+    "test:static": "vitest run --coverage --coverage.include='static/**/*.js' --coverage.thresholds.lines=90 --coverage.thresholds.branches=90 --coverage.thresholds.perFile",
     "dev": "wrangler dev"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^5.1.2",
+    "jsdom": "^31.3.0",
     "vitest": "^5.1.2",
     "wrangler": "^4.176.0"
   }

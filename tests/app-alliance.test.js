@@ -1,0 +1,320 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from "vitest";
+import {
+  $, CONFIG, S, blur, boot, changeSeason, click, deferred, fail, fetched, flush, key, teamRoutes, text, type, visible,
+} from "./dom.js";
+
+const ev = (code, status = "completed", extra = {}) =>
+  ({ code, name: `Event ${code}`, status, dateStart: "2026-11-01", dateEnd: "2026-11-02", ...extra });
+const PAST = ev("USMIPAST");
+const LIVE = ev("USMILIVE", "live");
+const OTHER = ev("USMIOTHER");
+const BROKEN = ev("USMIBROKEN");
+const FUTURE = ev("USMIFUT", "upcoming");
+const opr = (o, a, t) => ({ opr: o, autoOpr: a, teleopOpr: t });
+
+const Q1 = { name: "Q1", level: "qual", alliance: "red", partners: [111], opponents: [222, 333], redScore: 90, blueScore: 70, result: "W" };
+const Q9 = { name: "Q9", level: "qual", alliance: "blue", partners: [444], opponents: [555, 666], predictedRed: null, predictedBlue: null };
+
+// The viewed team 25819 and the teams in its matches, each with its own events and OPRs.
+const ROUTES = {
+  "/api/config": CONFIG,
+  ...teamRoutes(25819, [PAST, LIVE, FUTURE], {
+    results: { USMIPAST: { ...opr(60, 20, 40), matches: [Q1] }, USMILIVE: { matches: [], upcomingMatches: [Q9] } },
+  }),
+  ...teamRoutes(111, [PAST], { results: { USMIPAST: opr(30, 10, 20) } }),
+  ...teamRoutes(222, [PAST, OTHER], { results: { USMIPAST: opr(50, 15, 35), USMIOTHER: opr(99, 30, 69) } }),
+  ...teamRoutes(333, [OTHER, BROKEN], { results: { USMIOTHER: opr(20, 5, 15), USMIBROKEN: fail(500, "broken") } }),
+  ...teamRoutes(444, [OTHER], { results: { USMIOTHER: opr(10, 2, 8) } }),
+  ...teamRoutes(555, [OTHER], { results: { USMIOTHER: opr(40, 12, 28) } }),
+  ...teamRoutes(666, [FUTURE]),
+};
+
+const slot = (i) => $(`slot-${i}`);
+const info = (i) => document.querySelector(`.slot[data-slot="${i}"] .slot-info`);
+const prediction = () => text($("alliance-prediction"));
+const groups = (color) => [...document.querySelector(`[data-notes="${color}"]`).querySelectorAll("h4")].map(text);
+const totals = (color) => [...document.querySelector(`[data-totals="${color}"]`).querySelectorAll(".total")].map(text);
+const totalsNotes = (color) => [...document.querySelector(`[data-totals="${color}"]`).querySelectorAll(".totals-note")].map(text);
+const notesText = (color) => text(document.querySelector(`[data-notes="${color}"]`));
+
+// Enters a team in a slot the way a user does without the list: the value, then Enter or blur.
+function enter(i, value, how = "enter") {
+  slot(i).value = value;
+  if (how === "enter") key(slot(i), "Enter");
+  else blur(slot(i));
+}
+
+async function home(routes = ROUTES) {
+  const fetch = await boot({ routes, storage: { "ftcScout.team": "25819" } });
+  return fetch;
+}
+async function builder(routes = { ...ROUTES }) {
+  const fetch = await boot({ routes });
+  click($("nav-alliance"));
+  return fetch;
+}
+
+describe("alliance builder", () => {
+  it("opens empty from the nav, with no event", async () => {
+    await builder();
+    expect(visible("view-alliance")).toBe(true);
+    expect(text($("alliance-title"))).toBe("Alliance builder");
+    expect($("alliance-dates").hidden).toBe(true);
+    expect($("alliance-back").hidden).toBe(true);
+    expect([0, 1, 2, 3].map((i) => slot(i).value)).toEqual(["", "", "", ""]);
+    expect(prediction()).toBe(
+      "No prediction yet. Waiting on: Red team 1 is empty; Red team 2 is empty; Blue team 1 is empty; Blue team 2 is empty.");
+    expect(notesText("red")).toBe("Strategy notes appear once both teams are loaded.");
+    expect(document.querySelector('[data-totals="red"]').innerHTML).toBe("");
+    expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+  });
+
+  it("opens prefilled from a completed match, with event OPRs where the team played it", async () => {
+    const fetch = await home();
+    const row = document.querySelector('.event[data-event="USMIPAST"] button.match');
+    click(row.querySelector(".match-open"));
+    expect(visible("view-alliance")).toBe(true);
+    expect(text($("alliance-title"))).toBe("Event USMIPAST");
+    expect($("alliance-dates").hidden).toBe(false);
+    expect(text($("alliance-dates"))).not.toBe("");
+    expect($("alliance-back").hidden).toBe(false);
+    expect([0, 1, 2, 3].map((i) => slot(i).value)).toEqual(["25819", "111", "222", "333"]);
+    expect(text(info(0))).toBe("Loading team 25819…");
+    expect(prediction()).toMatch(/^No prediction yet\. Waiting on: Red team 1 is loading; /);
+    await flush();
+    expect(fetched(fetch)).toContain(`/api/team/333/event/USMIBROKEN${S}`);
+    expect([0, 1, 2, 3].map((i) => text(info(i)))).toEqual([
+      "25819 Team 25819 npOPR 60.0 · Auto 20.0 · Teleop 40.0 at this event",
+      "111 Team 111 npOPR 30.0 · Auto 10.0 · Teleop 20.0 at this event",
+      "222 Team 222 npOPR 50.0 · Auto 15.0 · Teleop 35.0 at this event",
+      "333 Team 333 npOPR 20.0 · Auto 5.0 · Teleop 15.0 season latest 1 event failed to load and is left out of these numbers.",
+    ]);
+    expect(info(3).className).toBe("slot-info is-ready");
+    expect(text(document.querySelector(".prediction-scores"))).toBe("Red predicted90.0 Blue predicted70.0");
+    const bar = document.querySelector(".prediction-bar");
+    expect(bar.getAttribute("aria-label")).toBe("Red 90.0 (56%), Blue 70.0 (44%)");
+    expect(bar.querySelector(".seg.red").getAttribute("style")).toBe("width: 56%");
+    expect(text(document.querySelector(".prediction-verdict"))).toBe("Red wins by 20.0");
+    expect(document.querySelector(".prediction-verdict span").className).toBe("red");
+    expect(totals("red")).toEqual(["npOPR90.0", "Auto30.0", "Teleop60.0"]);
+    expect(totals("blue")).toEqual(["npOPR70.0", "Auto20.0", "Teleop50.0"]);
+    expect(groups("red")).toEqual(["Game plan", "Autonomous", "Teleop", "Defense"]);
+    expect(groups("blue")).toEqual(["Game plan", "Autonomous", "Teleop", "Defense"]);
+    expect(notesText("red")).toContain("Ahead by 20.0 (90.0 vs 70.0): both teams score");
+
+    click($("alliance-back"));
+    expect(visible("view-home")).toBe(true);
+  });
+
+  it("opens prefilled from an upcoming match, the viewed team first on its own alliance", async () => {
+    await home();
+    click(document.querySelector('.event[data-event="USMILIVE"] button.match[data-list="upcoming"]'));
+    expect([0, 1, 2, 3].map((i) => slot(i).value)).toEqual(["555", "666", "25819", "444"]);
+    await flush();
+    expect(text(info(1))).toBe("666 Team 666 no npOPR yet · Auto — · Teleop —");
+    expect(text(info(2))).toBe("25819 Team 25819 npOPR 60.0 · Auto 20.0 · Teleop 40.0 season latest");
+    expect(prediction()).toBe("No prediction yet. Waiting on: team 666 (Red team 2) has no npOPR yet.");
+    expect(totals("red")).toEqual(["npOPR40.0", "Auto12.0", "Teleop28.0"]);
+    expect(totalsNotes("red")).toEqual([
+      "npOPR leaves out team 666 (no npOPR)", "Auto leaves out team 666 (no auto OPR)", "Teleop leaves out team 666 (no teleop OPR)",
+    ]);
+    expect(notesText("red")).toBe("No notes: the numbers they need are missing.");
+    expect(groups("blue")).toEqual(["Autonomous", "Teleop"]);
+  });
+
+  it("leaves slots empty for a match's missing teams", async () => {
+    const lone = { ...Q1, partners: [], opponents: [222] };
+    const routes = { ...ROUTES, ...teamRoutes(25819, [PAST], { results: { USMIPAST: { ...opr(60, 20, 40), matches: [lone] } } }) };
+    await home(routes);
+    click(document.querySelector("button.match"));
+    await flush();
+    expect([0, 1, 2, 3].map((i) => slot(i).value)).toEqual(["25819", "", "222", ""]);
+    expect(prediction()).toBe("No prediction yet. Waiting on: Red team 2 is empty; Blue team 2 is empty.");
+    expect(document.querySelector('[data-totals="blue"]').innerHTML).not.toBe("");
+  });
+
+  it("loads a slot's summary, then its events, and drops a failed event", async () => {
+    const summary = deferred(), event = deferred();
+    const routes = { ...ROUTES, ...teamRoutes(777, [OTHER, BROKEN, FUTURE]) };
+    routes[`/api/team/777/summary${S}`] = summary.promise;
+    routes[`/api/team/777/event/USMIOTHER${S}`] = event.promise;
+    routes[`/api/team/777/event/USMIBROKEN${S}`] = fail(500, "x");
+    const fetch = await builder(routes);
+    enter(0, "777");
+    expect(text(info(0))).toBe("Loading team 777…");
+    summary.resolve({ season: 2026, team: { number: 777, name: null }, oprRank: null, events: [OTHER, BROKEN, FUTURE] });
+    await flush();
+    expect(fetched(fetch).slice(-3)).toEqual([
+      `/api/team/777/summary${S}`, `/api/team/777/event/USMIOTHER${S}`, `/api/team/777/event/USMIBROKEN${S}`,
+    ]);
+    expect(text(info(0))).toBe("Loading team 777…");
+    event.resolve(opr(12, null, 7));
+    await flush();
+    expect(text(info(0))).toBe("777 npOPR 12.0 · Auto — · Teleop 7.0 season latest 1 event failed to load and is left out of these numbers.");
+  });
+
+  it("shows a slot error and clears it", async () => {
+    const routes = { ...ROUTES, [`/api/team/9${S}`]: null, [`/api/team/9/summary${S}`]: fail(404, "Team 9 not found.") };
+    const fetch = await builder(routes);
+    enter(0, "9");
+    await flush();
+    expect(text(info(0))).toBe("Team 9 not found.");
+    expect(info(0).className).toBe("slot-info is-error");
+    const calls = fetched(fetch).length;
+    blur(slot(0)); // the same failed entry again
+    expect(fetched(fetch)).toHaveLength(calls);
+    type(slot(0), "");
+    expect(info(0).innerHTML).toBe("");
+    expect(info(0).className).toBe("slot-info is-empty");
+    type(slot(0), " "); // already empty
+    blur(slot(0));
+    expect(info(0).className).toBe("slot-info is-empty");
+  });
+
+  it("asks for a number and refuses a team picked in another slot", async () => {
+    await builder();
+    enter(0, "abc", "blur");
+    expect(text(info(0))).toBe("Enter a team number or choose a team from the list.");
+    enter(1, "111");
+    enter(2, "111");
+    expect(text(info(2))).toBe("Team 111 is already picked as Red team 2.");
+    await flush();
+    const before = info(1).innerHTML;
+    enter(1, "111"); // already loaded: nothing to do
+    expect(info(1).innerHTML).toBe(before);
+    enter(0, "", "blur");
+    expect(info(0).innerHTML).toBe("");
+  });
+
+  it("an Enter the team list already handled doesn't commit the typed text", async () => {
+    await builder();
+    slot(0).value = "abc";
+    const e = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    e.preventDefault();
+    slot(0).dispatchEvent(e);
+    expect(info(0).innerHTML).toBe("");
+  });
+
+  it("selecting a team from the list loads the slot", async () => {
+    const routes = { ...ROUTES, "/api/teams/search?q=11": { teams: [{ number: 111, name: "One" }] } };
+    await builder(routes);
+    type(slot(0), "11");
+    await new Promise((r) => setTimeout(r, 220));
+    await flush();
+    const li = document.querySelector(`#${slot(0).getAttribute("aria-controls")} li`);
+    li.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(text(info(0))).toBe("111 Team 111 npOPR 30.0 · Auto 10.0 · Teleop 20.0 season latest");
+  });
+
+  it("drops a stale slot response", async () => {
+    const first = deferred(), firstEvent = deferred(), fails = deferred();
+    const routes = { ...ROUTES, ...teamRoutes(801, [OTHER]), ...teamRoutes(802, []) };
+    routes[`/api/team/801/summary${S}`] = first.promise;
+    routes[`/api/team/803/summary${S}`] = fails.promise;
+    routes[`/api/team/111/event/USMIPAST${S}`] = firstEvent.promise;
+    await builder(routes);
+    enter(0, "801");
+    enter(0, "802");
+    first.resolve({ season: 2026, team: { number: 801 }, oprRank: null, events: [] });
+    await flush();
+    expect(text(info(0))).toBe("802 Team 802 no npOPR yet · Auto — · Teleop —");
+    enter(1, "803");
+    enter(1, "");
+    fails.resolve(fail(500, "late"));
+    await flush();
+    expect(info(1).innerHTML).toBe("");
+    enter(2, "111");
+    await flush();
+    enter(2, "222");
+    firstEvent.resolve(opr(1, 1, 1));
+    await flush();
+    expect(text(info(2))).toMatch(/^222 Team 222/);
+  });
+
+  it("predicts a tie, counts negative OPRs as 0 and splits a zero total 50/50", async () => {
+    const routes = {
+      ...ROUTES,
+      ...teamRoutes(901, [OTHER], { results: { USMIOTHER: opr(10, 0, 10) } }),
+      ...teamRoutes(902, [OTHER], { results: { USMIOTHER: opr(-4, -1, -3) } }),
+      ...teamRoutes(903, [OTHER], { results: { USMIOTHER: opr(5, 0, 5) } }),
+      ...teamRoutes(904, [OTHER], { results: { USMIOTHER: opr(5, 0, 5) } }),
+      ...teamRoutes(905, [OTHER], { results: { USMIOTHER: opr(-1, -1, -1) } }),
+      ...teamRoutes(906, [OTHER], { results: { USMIOTHER: opr(0, 0, 0) } }),
+    };
+    await builder(routes);
+    enter(0, "901");
+    enter(1, "902");
+    enter(2, "903");
+    enter(3, "904");
+    await flush();
+    expect(text(document.querySelector(".prediction-verdict"))).toBe("Predicted tie");
+    expect(document.querySelector(".prediction-bar").getAttribute("aria-label")).toBe("Red 10.0 (50%), Blue 10.0 (50%)");
+    expect(prediction()).toContain("Negative npOPRs count as 0 in the prediction.");
+    expect(text(info(1))).toContain("npOPR -4.0");
+    enter(0, "905");
+    enter(2, "906");
+    enter(3, "", "blur");
+    enter(3, "901");
+    await flush();
+    expect(text(document.querySelector(".prediction-verdict"))).toBe("Blue wins by 10.0");
+    expect(document.querySelector(".prediction-verdict span").className).toBe("blue");
+    enter(3, "", "blur");
+    enter(3, "906");
+    await flush();
+    expect(text(info(3))).toBe("Team 906 is already picked as Blue team 1.");
+    enter(3, "", "blur");
+    const zero = { ...ROUTES, ...teamRoutes(907, [OTHER], { results: { USMIOTHER: opr(0, 0, 0) } }) };
+    Object.assign(routes, zero);
+    enter(3, "907");
+    await flush();
+    expect(document.querySelector(".prediction-bar").getAttribute("aria-label")).toBe("Red 0.0 (50%), Blue 0.0 (50%)");
+  });
+
+  it("says no notes when the numbers they need are missing", async () => {
+    const routes = { ...ROUTES, ...teamRoutes(910, []), ...teamRoutes(911, []) };
+    await builder(routes);
+    enter(0, "910");
+    enter(1, "911");
+    await flush();
+    expect(notesText("red")).toBe("No notes: the numbers they need are missing.");
+    expect(totals("red")).toEqual(["npOPR—", "Auto—", "Teleop—"]);
+  });
+
+  it("the season picker reloads filled slots for the new season and drops the event", async () => {
+    const routes = {
+      ...ROUTES,
+      ...teamRoutes(25819, [PAST], { season: 2025, results: { USMIPAST: opr(1, 1, 1) } }),
+      ...teamRoutes(111, [], { season: 2025 }),
+      ...teamRoutes(222, [], { season: 2025 }),
+    };
+    routes[`/api/team/333/summary${S}`] = fail(500, "down");
+    const fetch = await home(routes);
+    click(document.querySelector('.event[data-event="USMIPAST"] button.match'));
+    await flush();
+    expect(text(info(3))).toBe("down");
+    routes["/api/team/333/summary?season=2025"] = fail(500, "still down");
+    const pending = deferred();
+    routes["/api/team/222/summary?season=2025"] = pending.promise;
+    changeSeason(2025);
+    await flush();
+    expect(text($("alliance-title"))).toBe("Alliance builder");
+    expect($("alliance-back").hidden).toBe(true);
+    expect(text(info(0))).toBe("25819 Team 25819 npOPR 1.0 · Auto 1.0 · Teleop 1.0 season latest");
+    expect(text(info(3))).toBe("still down");
+    // a slot still loading is loaded again too
+    const again = deferred();
+    routes["/api/team/222/summary?season=2024"] = again.promise;
+    routes["/api/team/25819/summary?season=2024"] = fail(500, "a");
+    routes["/api/team/111/summary?season=2024"] = fail(500, "b");
+    routes["/api/team/333/summary?season=2024"] = fail(500, "c");
+    enter(1, "abc", "blur"); // an error with no number isn't reloaded
+    changeSeason(2024);
+    await flush();
+    expect(fetched(fetch)).toContain("/api/team/222/summary?season=2024");
+    expect(fetched(fetch)).not.toContain("/api/team/111/summary?season=2024");
+    expect(text(info(1))).toBe("Enter a team number or choose a team from the list.");
+    expect(text(info(2))).toBe("Loading team 222…");
+  });
+});
