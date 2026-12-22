@@ -1122,6 +1122,54 @@ describe("event route watch links", () => {
     expect(caches.default.puts.at(-1)[1].headers.get("X-Cache-Ttl")).toBe("120");
   });
 
+  it("a redirecting stream link gives a watchUrl from the redirected ID, within 33 subrequests", async () => {
+    const FIMAV = "https://fimav.us/live/2026/USMIMIQ2";
+    const fake = fakeApi({ events: [{ ...EVENT_YT, liveStreamUrl: FIMAV }], matches: TIMED });
+    const ftc = serveUpstream(fake);
+    const fetch = vi.fn(async (url, init) => {
+      if (String(url) === FIMAV) {
+        return new Response("REDIRECTOR_BODY", { status: 302,
+          headers: { Location: `https://www.youtube.com/watch?v=${ID}`, "X-Redirector": "REDIRECTOR_HEADER" } });
+      }
+      return String(url).startsWith(YOUTUBE_VIDEOS) ? Response.json(stream("2026-11-01T14:00:00Z")) : ftc(url, init);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const match = vi.spyOn(caches.default, "match");
+    const put = vi.spyOn(caches.default, "put");
+    const { status, body } = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));
+    expect(status).toBe(200);
+    const e = JSON.parse(body);
+    expect(e.matches[0].watchUrl).toBe(`https://www.youtube.com/watch?v=${ID}&t=320s`);
+    expect(e.videos).toEqual([FIMAV]);
+    expect(body).not.toContain("REDIRECTOR_BODY");
+    expect(body).not.toContain("REDIRECTOR_HEADER");
+    expect(fetch.mock.calls.filter(([url]) => String(url).startsWith("https://www.youtube.com"))).toEqual([]);
+    const counts = [fetch.mock.calls.length, match.mock.calls.length, put.mock.calls.length];
+    expect(counts).toEqual([6, 6, 6]); // 4 FTC calls, the redirect hop and videos.list
+    expect(counts.reduce((a, b) => a + b)).toBeLessThanOrEqual(33);
+    expect(logLines()[0].ftc.map((c) => c.path)).toContain(`stream:${FIMAV}`);
+  });
+
+  it("worst case: STREAM_MAX_RESOLVE links that redirect STREAM_MAX_HOPS times each stay within 33 subrequests",
+    async () => {
+      const links = Array.from({ length: 5 }, (_, i) => `https://r${i}.example/live`);
+      const ftc = serveUpstream(fakeApi({ events: [{ ...EVENT_YT, liveStreamUrl: undefined, webcasts: links }],
+        matches: TIMED }));
+      let n = 0;
+      const fetch = vi.fn(async (url, init) => (String(url).startsWith(API_BASE) ? ftc(url, init)
+        : new Response(null, { status: 302, headers: { Location: `https://hop.example/${++n}` } })));
+      vi.stubGlobal("fetch", fetch);
+      const match = vi.spyOn(caches.default, "match");
+      const put = vi.spyOn(caches.default, "put");
+      const { status, body } = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));
+      expect(status).toBe(200);
+      expect(JSON.parse(body).matches.map((m) => m.watchUrl)).toEqual([null, null, null, null, null]);
+      expect(n).toBe(9); // 3 links, 3 hops each
+      const total = fetch.mock.calls.length + match.mock.calls.length + put.mock.calls.length;
+      expect(total).toBe(12 + 15);
+      expect(total).toBeLessThanOrEqual(33);
+    });
+
   it("the key never appears in the response, the logged calls, the cache keys or any console output", async () => {
     serve(() => Response.json(stream("2026-11-01T14:00:00Z")));
     const { body } = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));
