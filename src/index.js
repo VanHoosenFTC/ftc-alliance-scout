@@ -18,6 +18,7 @@ function json(status, payload) {
 function rateLimitMessage(path) {
   if (path.startsWith("youtube/")) return "YouTube API rate limited (429)";
   if (path.startsWith("stream:")) return "Stream link rate limited (429)";
+  if (path.startsWith("toa:")) return "TOA API rate limited (429)";
   return "FTC API rate limited (429)";
 }
 
