@@ -1175,7 +1175,8 @@ describe("event route watch links", () => {
     const { body } = await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));
     expect(JSON.parse(body).matches[0].watchUrl).not.toBeNull();
     const [line] = logLines();
-    expect(line.ftc.map((c) => c.path)).toContain(`youtube/v3/videos?part=liveStreamingDetails&id=${ID}`);
+    expect(line.ftc.map((c) => c.path))
+      .toContain(`youtube/v3/videos?part=liveStreamingDetails%2CcontentDetails&id=${ID}`);
     serve(() => new Response(`denied ${KEY}`, { status: 403 }));
     caches.default.store.clear();
     await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }));

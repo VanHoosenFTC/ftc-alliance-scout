@@ -372,7 +372,8 @@ describe("YouTube videos call", () => {
   const ENDED = { id: "abcDEF123_-", liveStreamingDetails: {
     actualStartTime: "2026-11-01T13:00:00Z", actualEndTime: "2026-11-01T22:00:00Z" } };
   const LIVE = { id: "zyxWVU98765", liveStreamingDetails: { actualStartTime: "2026-11-01T13:00:00Z" } };
-  const keyUrl = (ids) => `${YOUTUBE_VIDEOS}?part=liveStreamingDetails&id=${ids.map(encodeURIComponent).join("%2C")}`;
+  const keyUrl = (ids) =>
+    `${YOUTUBE_VIDEOS}?part=liveStreamingDetails%2CcontentDetails&id=${ids.map(encodeURIComponent).join("%2C")}`;
   const ttlOf = (i = 0) => caches.default.puts[i][1].headers.get("X-Cache-Ttl");
 
   afterEach(() => vi.restoreAllMocks());
@@ -397,7 +398,8 @@ describe("YouTube videos call", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     const url = new URL(fetch.mock.calls[0][0]);
     expect(`${url.origin}${url.pathname}`).toBe(YOUTUBE_VIDEOS);
-    expect(Object.fromEntries(url.searchParams)).toEqual({ part: "liveStreamingDetails", id: ids.join(","), key: KEY });
+    expect(Object.fromEntries(url.searchParams)).toEqual({ part: "liveStreamingDetails,contentDetails", id: ids.join(","),
+      key: KEY });
     expect(fetch.mock.calls[0][1].headers).not.toHaveProperty("Authorization");
   });
 
@@ -415,8 +417,8 @@ describe("YouTube videos call", () => {
     await client.videos([ENDED.id]);
     expect(caches.default.puts.map(([req]) => req.url)).toEqual([keyUrl([ENDED.id])]);
     expect(ttlOf()).toBe("86400");
-    expect(calls).toEqual([{ path: `youtube/v3/videos?part=liveStreamingDetails&id=${ENDED.id}`, cache: "miss",
-      status: 200, ms: expect.any(Number) }]);
+    expect(calls).toEqual([{ path: `youtube/v3/videos?part=liveStreamingDetails%2CcontentDetails&id=${ENDED.id}`,
+      cache: "miss", status: 200, ms: expect.any(Number) }]);
     expect(client.remaining()).toBe(MAX_OUTBOUND - 3);
     // a second request is a cache hit: no fetch, 1 subrequest
     const again = [];

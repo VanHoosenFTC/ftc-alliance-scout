@@ -105,15 +105,17 @@ export function createClient(env, ctx, calls) {
   ftcGet.remaining = () => MAX_OUTBOUND - used;
 
   /**
-   * The videos.list items (liveStreamingDetails) for up to YOUTUBE_MAX_IDS video IDs, or null with no key, no
-   * IDs, fewer than 3 subrequests left or any failure: it never throws. Always cached, under the URL without
-   * the key, for CACHE_TTL_FINAL once every returned stream has ended, else CACHE_TTL. The key never reaches
-   * the cache key or `calls`.
+   * The videos.list items (liveStreamingDetails, contentDetails) for up to YOUTUBE_MAX_IDS video IDs, or null
+   * with no key, no IDs, fewer than 3 subrequests left or any failure: it never throws. Always cached, under the
+   * URL without the key, for CACHE_TTL_FINAL once every returned stream has ended, else CACHE_TTL. The key never
+   * reaches the cache key or `calls`.
    */
   ftcGet.videos = async (ids) => {
     if (!youtubeKey || !ids.length || MAX_OUTBOUND - used < 3) return null;
     used += 3;
-    const query = new URLSearchParams({ part: "liveStreamingDetails", id: ids.slice(0, YOUTUBE_MAX_IDS).join(",") });
+    const query = new URLSearchParams({
+      part: "liveStreamingDetails,contentDetails", id: ids.slice(0, YOUTUBE_MAX_IDS).join(","),
+    });
     const keyUrl = `${YOUTUBE_VIDEOS}?${query}`;
     const entry = { path: keyUrl.slice("https://www.googleapis.com/".length), cache: "miss", status: null, ms: 0 };
     calls?.push(entry);
