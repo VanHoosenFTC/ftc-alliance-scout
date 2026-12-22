@@ -58,6 +58,12 @@ export function allianceTeams(match, color) {
     .map((t) => t.teamNumber);
 }
 
+/** Whether two lists of team numbers hold the same teams. */
+function sameTeams(a, b) {
+  const set = new Set(a);
+  return set.size === new Set(b).size && b.every((n) => set.has(n));
+}
+
 export function isScored(match) {
   return match.scoreRedFinal != null && match.scoreBlueFinal != null
     && Boolean(match.postResultTime || match.actualStartTime);
@@ -304,6 +310,7 @@ export async function eventSummary(api, season, ev, team, today) {
   let w = 0, l = 0, t = 0;
   const played = [];
   const starts = new Map(); // played entry → the match's actualStartTime, for its Watch link
+  const sources = new Map(); // played entry → its FTC match, for pairing with TOA's match videos
   for (const m of scored) {
     const red = allianceTeams(m, "red"), blue = allianceTeams(m, "blue");
     let alliance, own, other, mine, theirs;
@@ -338,6 +345,7 @@ export async function eventSummary(api, season, ev, team, today) {
     };
     played.push(entry);
     starts.set(entry, m.actualStartTime);
+    sources.set(entry, m);
   }
   out.matchesPlayed = w + l + t;
   out.record = { wins: w, losses: l, ties: t };
@@ -426,10 +434,27 @@ export async function eventSummary(api, season, ev, team, today) {
     out.upcomingMatches = upcoming.sort((x, y) => x.matchNumber - y.matchNumber);
   }
 
-  // Watch links: one YouTube call for the stream times, only when some played match has a start time;
-  // a stream link that isn't a YouTube URL first has its redirects followed, for at most STREAM_MAX_RESOLVE links,
+  // Watch links: TOA's match videos first, paired by level, series and match number (the highest play wins)
+  // and used only when both alliances agree with FTC's
+  const toa = api.toaMatches && played.length ? await api.toaMatches(season, code, opts) : null;
+  if (toa) {
+    for (const [entry, m] of sources) {
+      const qual = isQual(m);
+      const item = toa
+        .filter((i) => (qual ? i.level === "Qual" : i.level === "Playoff" && i.series === m.series)
+          && i.number === m.matchNumber)
+        .reduce((best, i) => (!best || i.play > best.play ? i : best), null);
+      if (item && sameTeams(item.red, allianceTeams(m, "red")) && sameTeams(item.blue, allianceTeams(m, "blue"))) {
+        entry.watchUrl = item.url;
+      }
+    }
+  }
+
+  // Computed Watch links for the matches still without one: one YouTube call for the stream times, only when such
+  // a match has a start time; a stream link that isn't a YouTube URL first has its redirects followed, for at most STREAM_MAX_RESOLVE links,
   // and a Michigan event with no video from those tries its fimav.us page as one of them
-  if ([...starts.values()].some(Boolean)) {
+  const unlinked = [...starts].filter(([entry]) => entry.watchUrl === null);
+  if (unlinked.some(([, time]) => Boolean(time))) {
     const found = [];
     const pageIds = new Set(); // IDs read from a fimav.us page, as opposed to a direct URL or a redirect
     let resolved = 0;
@@ -458,7 +483,7 @@ export async function eventSummary(api, season, ev, team, today) {
           gapSeconds: Math.round(gap) }));
       }
       const division = divisionName(ev);
-      for (const [entry, time] of starts) {
+      for (const [entry, time] of unlinked) {
         entry.watchUrl = watchUrl(matchInstant(time, ev.timezone), streams, Date.now(), division);
       }
     }

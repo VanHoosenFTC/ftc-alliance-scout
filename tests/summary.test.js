@@ -1088,3 +1088,103 @@ describe("youtube watch links", () => {
     });
   });
 });
+
+describe("TOA watch links", () => {
+  const ID = "abcDEF123_-";
+  const TOA_ID = "_T8k0-NZXe8";
+  const STREAM = { id: ID, liveStreamingDetails: {
+    actualStartTime: "2026-11-01T13:00:00Z", actualEndTime: "2026-11-01T22:00:00Z" } };
+  const ev = { ...EVENT_PAST, timezone: "America/Detroit", liveStreamUrl: `https://youtu.be/${ID}` };
+  const timed = (red, blue, opts, time = "2026-11-01T09:00:00") =>
+    ({ ...match(red, blue, 10, 5, opts), actualStartTime: time });
+  const toaUrl = (t) => `https://www.youtube.com/watch?v=${TOA_ID}&t=${t}s`;
+  const item = (level, series, number, red, blue, url, play = 1) => ({ level, series, number, play, red, blue, url });
+  const withToa = (fake, items) => Object.assign(fake, { toaMatches: vi.fn(async () => items) });
+  const links = (s) => Object.fromEntries(s.matches.map((m) => [m.name, m.watchUrl]));
+  const COMPUTED = `https://www.youtube.com/watch?v=${ID}&t=3590s`; // 09:00 EST is 14:00Z, less the 10 s lead-in
+
+  it("prefers TOA's URL over the computed one, and uses the highest play", async () => {
+    const matches = [
+      timed([1, 2], [3, 4], { description: "Q10", matchNumber: 10 }),
+      timed([1, 3], [2, 4], { description: "Q11", matchNumber: 11 }),
+    ];
+    const api = withToa(fakeApi({ matches, videos: [STREAM] }), [
+      item("Qual", 0, 10, [2, 1], [4, 3], toaUrl(100)),
+      item("Qual", 0, 10, [1, 2], [3, 4], toaUrl(200), 2),
+      item("Playoff", 1, 11, [1, 3], [2, 4], toaUrl(300)),
+    ]);
+    const s = await eventSummary(api, 2026, ev, 1, TODAY);
+    expect(api.toaMatches.mock.calls).toEqual([[2026, "USMIQ1", { final: true }]]);
+    expect(links(s)).toEqual({ Q10: toaUrl(200), Q11: COMPUTED });
+    expect(api.videos.mock.calls).toEqual([[[ID]]]);
+  });
+
+  it("a match whose teams don't agree with FTC's keeps its computed link", async () => {
+    const matches = [timed([1, 2], [3, 4], { description: "Q1", matchNumber: 1 })];
+    for (const items of [
+      [item("Qual", 0, 1, [1, 5], [3, 4], toaUrl(1))],
+      [item("Qual", 0, 1, [1, 2], [3], toaUrl(1))],
+      [item("Qual", 0, 1, [3, 4], [1, 2], toaUrl(1))],
+    ]) {
+      const s = await eventSummary(withToa(fakeApi({ matches, videos: [STREAM] }), items), 2026, ev, 1, TODAY);
+      expect(links(s)).toEqual({ Q1: COMPUTED });
+    }
+  });
+
+  it("an invalid TOA URL (dropped by toaMatches) falls back to the computed link", async () => {
+    // toaMatches drops items with an invalid video_url, so the client returns none for this match
+    const matches = [timed([1, 2], [3, 4], { description: "Q1", matchNumber: 1 })];
+    const api = createClient({ FTC_API_USERNAME: "u", FTC_API_TOKEN: "t", TOA_API_KEY: "k" });
+    vi.stubGlobal("fetch", vi.fn(async (url) => (String(url).endsWith("season_key=2627")
+      ? Response.json([{ event_key: "2627-X-Q1", season_key: "2627", first_event_code: "USMIQ1" }])
+      : Response.json([{ match_key: "2627-X-Q1-Q001-1", tournament_level: 1, participants: [],
+        video_url: `http://www.youtube.com/watch?v=${TOA_ID}&t=5` }]))));
+    const items = await api.toaMatches(2026, "USMIQ1", { final: true });
+    expect(items).toEqual([]);
+    const s = await eventSummary(withToa(fakeApi({ matches, videos: [STREAM] }), items), 2026, ev, 1, TODAY);
+    expect(links(s)).toEqual({ Q1: COMPUTED });
+  });
+
+  it("a null result (no key, unmapped event or an error) gives today's output", async () => {
+    const matches = [
+      timed([1, 2], [3, 4], { description: "Q1", matchNumber: 1 }),
+      timed([1, 2], [3, 4], { description: "Q2", matchNumber: 2 }, null),
+    ];
+    const without = await eventSummary(fakeApi({ matches, videos: [STREAM] }), 2026, ev, 1, TODAY);
+    const api = withToa(fakeApi({ matches, videos: [STREAM] }), null);
+    expect(await eventSummary(api, 2026, ev, 1, TODAY)).toEqual(without);
+    expect(links(without)).toEqual({ Q1: COMPUTED, Q2: null });
+    expect(api.toaMatches).toHaveBeenCalledTimes(1);
+  });
+
+  it("pairs a playoff match by series and match number", async () => {
+    const matches = [timed([1, 2], [3, 4], { level: "PLAYOFF", description: "Match 3-1", matchNumber: 1 })];
+    matches[0].series = 3;
+    const api = withToa(fakeApi({ matches, videos: [STREAM] }), [
+      item("Qual", 0, 1, [1, 2], [3, 4], toaUrl(1)),
+      item("Playoff", 1, 1, [1, 2], [3, 4], toaUrl(2)),
+      item("Playoff", 3, 1, [1, 2], [3, 4], toaUrl(3)),
+    ]);
+    expect(links(await eventSummary(api, 2026, ev, 1, TODAY))).toEqual({ "Match 3-1": toaUrl(3) });
+  });
+
+  it("TOA covering every played match makes no resolveStream or videos call", async () => {
+    const matches = [timed([1, 2], [3, 4], { description: "Q1", matchNumber: 1 }),
+      timed([2, 1], [3, 4], { description: "Q2", matchNumber: 2 })];
+    const api = withToa(fakeApi({ matches, videos: [STREAM] }), [
+      item("Qual", 0, 1, [1, 2], [3, 4], toaUrl(1)), item("Qual", 0, 2, [1, 2], [3, 4], toaUrl(2))]);
+    const s = await eventSummary(api, 2026, { ...ev, liveStreamUrl: "https://fimav.us/live/2026/USMIQ1" }, 1, TODAY);
+    expect(links(s)).toEqual({ Q1: toaUrl(1), Q2: toaUrl(2) });
+    expect(api.resolveStream).not.toHaveBeenCalled();
+    expect(api.videos).not.toHaveBeenCalled();
+  });
+
+  it("makes no TOA call for an upcoming event or one the team played no match at", async () => {
+    const upcoming = withToa(fakeApi(), []);
+    await eventSummary(upcoming, 2026, EVENT_FUTURE, 1, TODAY);
+    const none = withToa(fakeApi({ matches: [timed([2, 3], [4, 5], { matchNumber: 1 })] }), []);
+    await eventSummary(none, 2026, ev, 1, TODAY);
+    expect(upcoming.toaMatches).not.toHaveBeenCalled();
+    expect(none.toaMatches).not.toHaveBeenCalled();
+  });
+});

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.js";
-import { API_BASE, ApiError, YOUTUBE_VIDEOS } from "../src/ftc.js";
+import { API_BASE, ApiError, TOA_BASE, YOUTUBE_VIDEOS } from "../src/ftc.js";
 import { TEAM_LIST_REFRESH, trimTeam } from "../src/teams.js";
 import {
   EVENT_PAST, FIMAV_WF_PAGE, FakeKV, MATCHES, fakeApi, pagedTeams, scheduled, serveUpstream, team,
@@ -1169,6 +1169,86 @@ describe("event route watch links", () => {
       expect(total).toBe(12 + 15);
       expect(total).toBeLessThanOrEqual(33);
     });
+
+  describe("TOA match videos", () => {
+    const TOA_KEY = "SECRET_TOA_KEY_123";
+    const TOA_ID = "_T8k0-NZXe8";
+    const EVENT_LIST = `${TOA_BASE}/event?season_key=2627`;
+    const MATCH_LIST = `${TOA_BASE}/event/2627-FIM-Q1/matches`;
+    const NUMBERED = [{ ...TIMED[0], matchNumber: 1 }, ...TIMED.slice(1)];
+    const TOA_EVENTS = [{ event_key: "2627-FIM-Q1", season_key: "2627", first_event_code: "USMIQ1" }];
+    const TOA_MATCHES = [{ match_key: "2627-FIM-Q1-Q001-1", tournament_level: 1, play_number: 1,
+      video_url: `https://www.youtube.com/watch?v=${TOA_ID}&t=22927&end=23048`,
+      participants: [{ station: 11, team_key: "1" }, { station: 12, team_key: "2" }, { station: 21, team_key: "3" },
+        { station: 22, team_key: "4" }] }];
+
+    /** FTC from fakeApi, YouTube from stream(), and TOA answered by toa(url); returns the fetch mock. */
+    function serveToa(toa) {
+      const ftc = serveUpstream(fakeApi({ events: [EVENT_YT], matches: NUMBERED }));
+      const fetch = vi.fn(async (url, init) => {
+        if (String(url).startsWith(TOA_BASE)) return toa(String(url), init);
+        if (String(url).startsWith(YOUTUBE_VIDEOS)) return Response.json(stream("2026-11-01T14:00:00Z"));
+        return ftc(url, init);
+      });
+      vi.stubGlobal("fetch", fetch);
+      return fetch;
+    }
+    const toaCalls = (fetch) => fetch.mock.calls.map(([url]) => String(url)).filter((u) => u.startsWith(TOA_BASE));
+    const answer = (url) => Response.json(url === EVENT_LIST ? TOA_EVENTS : TOA_MATCHES);
+
+    it("with TOA_API_KEY, the watchUrl comes from TOA and the log holds the toa: calls without the key", async () => {
+      const fetch = serveToa(answer);
+      const { status, body } = await get("/api/team/1/event/USMIQ1",
+        env({ YOUTUBE_API_KEY: KEY, TOA_API_KEY: TOA_KEY }));
+      expect(status).toBe(200);
+      const e = JSON.parse(body);
+      expect(e.matches[0].watchUrl).toBe(`https://www.youtube.com/watch?v=${TOA_ID}&t=22927s`);
+      expect(toaCalls(fetch)).toEqual([EVENT_LIST, MATCH_LIST]);
+      expect(ytCalls(fetch)).toHaveLength(0); // the other played matches have no start time
+      const [line] = logLines();
+      expect(line.ftc.filter((c) => c.path.startsWith("toa:")).map((c) => [c.path, c.status])).toEqual([
+        ["toa:event?season_key=2627", 200], ["toa:event/2627-FIM-Q1/matches", 200]]);
+      const text = [JSON.stringify(line), ...console.warn.mock.calls.flat(), body,
+        ...caches.default.puts.map(([req]) => req.url)].join("\n");
+      expect(text).not.toContain(TOA_KEY);
+      expect(fetch.mock.calls.find(([url]) => url === EVENT_LIST)[1].headers["X-TOA-Key"]).toBe(TOA_KEY);
+    });
+
+    it("without TOA_API_KEY there is no TOA fetch and the computed link stays", async () => {
+      const fetch = serveToa(() => { throw new Error("no TOA call expected"); });
+      const e = JSON.parse((await get("/api/team/1/event/USMIQ1", env({ YOUTUBE_API_KEY: KEY }))).body);
+      expect(e.matches[0].watchUrl).toBe(`https://www.youtube.com/watch?v=${ID}&t=320s`);
+      expect(toaCalls(fetch)).toEqual([]);
+    });
+
+    it("a TOA 429 warns, and the route still answers 200 with the computed link", async () => {
+      const fetch = serveToa(() => new Response(`rate limited ${TOA_KEY}`, { status: 429 }));
+      const { status, body } = await get("/api/team/1/event/USMIQ1",
+        env({ YOUTUBE_API_KEY: KEY, TOA_API_KEY: TOA_KEY }));
+      expect(status).toBe(200);
+      const e = JSON.parse(body);
+      expect(e).toMatchObject({ record: { wins: 3, losses: 1, ties: 1 }, rank: 2 });
+      expect(e.matches[0].watchUrl).toBe(`https://www.youtube.com/watch?v=${ID}&t=320s`);
+      expect(toaCalls(fetch)).toEqual([EVENT_LIST]);
+      expect(console.warn.mock.calls.map(([arg]) => JSON.parse(arg))).toEqual([
+        { msg: "TOA API rate limited (429)", route: "/api/team/:n/event/:code", path: "toa:event?season_key=2627" }]);
+      expect(caches.default.puts.some(([req]) => req.url.includes("/toa/"))).toBe(false);
+      const text = [...console.log.mock.calls, ...console.warn.mock.calls].flat().join("\n") + body;
+      expect(text).not.toContain(TOA_KEY);
+    });
+
+    it("a second request with both TOA entries cached makes no TOA fetch and logs hits", async () => {
+      serveToa(answer);
+      const e2 = env({ TOA_API_KEY: TOA_KEY });
+      await get("/api/team/1/event/USMIQ1", e2);
+      logLines();
+      const fetch = serveToa(() => { throw new Error("no TOA call expected"); });
+      const e = JSON.parse((await get("/api/team/1/event/USMIQ1", e2)).body);
+      expect(e.matches[0].watchUrl).toBe(`https://www.youtube.com/watch?v=${TOA_ID}&t=22927s`);
+      expect(toaCalls(fetch)).toEqual([]);
+      expect(logLines()[0].ftc.filter((c) => c.path.startsWith("toa:")).map((c) => c.cache)).toEqual(["hit", "hit"]);
+    });
+  });
 
   describe("fimav.us pages", () => {
     const WF_URL = "https://fimav.us/live/2026/USMISECMPWF";
