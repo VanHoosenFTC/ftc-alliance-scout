@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  API_BASE, ApiError, MAX_OUTBOUND, SUPPORTED_SEASONS, YOUTUBE_MAX_IDS, YOUTUBE_VIDEOS, buildUrl, config, createClient,
+  API_BASE, ApiError, MAX_OUTBOUND, STREAM_MAX_HOPS, STREAM_TIMEOUT_MS, SUPPORTED_SEASONS, YOUTUBE_MAX_IDS,
+  YOUTUBE_VIDEOS, buildUrl, config, createClient,
 } from "../src/ftc.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
@@ -470,5 +471,172 @@ describe("YouTube videos call", () => {
   it("works without FTC credentials", async () => {
     respond(Response.json({ items: [LIVE] }));
     expect(await createClient({ YOUTUBE_API_KEY: KEY }).videos([LIVE.id])).toEqual([LIVE]);
+  });
+});
+
+describe("stream link redirects", () => {
+  const YT = { ...ENV, YOUTUBE_API_KEY: "SECRET_YT_KEY", CACHE_TTL_FINAL: "86400" };
+  const FIMAV = "https://fimav.us/live/2026/USMIMIQ2";
+  const ID = "JuY3LaTPy1g";
+  const redirect = (location, status = 302) => new Response(null, { status, headers: { Location: location } });
+  const streamKey = (url) => `https://ftc-alliance-scout.invalid/stream?url=${encodeURIComponent(url)}`;
+  const stored = (i = 0) => caches.default.puts[i];
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("constants", () => {
+    expect([STREAM_MAX_HOPS, STREAM_TIMEOUT_MS]).toEqual([3, 3000]);
+  });
+
+  it("the fimav.us 302 to YouTube resolves to its ID with one fetch, and YouTube is never fetched", async () => {
+    const fetch = respond(redirect(`https://www.youtube.com/watch?v=${ID}`));
+    const calls = [];
+    const client = createClient(YT, undefined, calls);
+    expect(await client.resolveStream(FIMAV)).toBe(ID);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][0]).toBe(FIMAV);
+    expect(fetch.mock.calls.some(([url]) => String(url).includes("youtube.com"))).toBe(false);
+    expect(calls).toEqual([{ path: `stream:${FIMAV}`, cache: "miss", status: 302, ms: expect.any(Number) }]);
+    expect(client.remaining()).toBe(MAX_OUTBOUND - 3); // match, one hop, put
+    expect(caches.default.puts.map(([req]) => req.url)).toEqual([streamKey(FIMAV)]);
+    expect(await stored()[1].json()).toEqual({ id: ID });
+  });
+
+  it("fetches with GET, manual redirects, a timeout signal and no Authorization, key or cookie", async () => {
+    const fetch = respond(redirect(`https://youtu.be/${ID}`, 301));
+    expect(await createClient(YT).resolveStream(FIMAV)).toBe(ID);
+    const [, init] = fetch.mock.calls[0];
+    expect(init).toMatchObject({ method: "GET", redirect: "manual" });
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(Object.keys(init.headers)).toEqual(["User-Agent"]);
+    expect(JSON.stringify(fetch.mock.calls)).not.toContain("SECRET_YT_KEY");
+  });
+
+  it("follows relative and multi-hop redirects until a YouTube Location", async () => {
+    const fetch = respond(redirect("/next", 307), redirect("https://other.example/x", 308),
+      redirect(`https://m.youtube.com/live/${ID}`, 303));
+    const client = createClient(YT);
+    expect(await client.resolveStream(FIMAV)).toBe(ID);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([FIMAV, "https://fimav.us/next", "https://other.example/x"]);
+    expect(client.remaining()).toBe(MAX_OUTBOUND - 5);
+  });
+
+  it("a redirect to a non-YouTube page resolves to null, and the null is cached", async () => {
+    const fetch = respond(redirect("https://example.com/page"), new Response("<html>a page</html>"));
+    const client = createClient(YT);
+    expect(await client.resolveStream(FIMAV)).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(await stored()[1].json()).toEqual({ id: null });
+    expect(client.remaining()).toBe(MAX_OUTBOUND - 4);
+  });
+
+  it("too many hops resolves to null after exactly STREAM_MAX_HOPS fetches", async () => {
+    let n = 0;
+    const fetch = vi.fn(async () => redirect(`https://hop.example/${++n}`));
+    vi.stubGlobal("fetch", fetch);
+    const client = createClient(YT);
+    expect(await client.resolveStream(FIMAV)).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(STREAM_MAX_HOPS);
+    expect(client.remaining()).toBe(MAX_OUTBOUND - STREAM_MAX_HOPS - 2);
+  });
+
+  for (const [label, response] of [
+    ["a 200 page", () => new Response("<html>")],
+    ["a redirect with no Location", () => new Response(null, { status: 302 })],
+    ["a redirect to a non-http(s) URL", () => redirect("javascript:alert(1)")],
+    ["a redirect to an unparseable Location", () => redirect("http://[bad")],
+    ["a 404", () => new Response("nope", { status: 404 })],
+  ]) {
+    it(`${label} resolves to null`, async () => {
+      const fetch = respond(response());
+      expect(await createClient(YT).resolveStream(FIMAV)).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it("a rejected fetch (timeout or network error) resolves to null without throwing, and the null is cached", async () => {
+    const fetch = vi.fn(async () => { throw new DOMException("timed out", "TimeoutError"); });
+    vi.stubGlobal("fetch", fetch);
+    const calls = [];
+    const client = createClient(YT, undefined, calls);
+    expect(await client.resolveStream(FIMAV)).toBeNull();
+    expect(calls[0]).toMatchObject({ cache: "miss", status: null });
+    expect(await stored()[1].json()).toEqual({ id: null });
+    // the cached null is not refetched by a fresh client on the same cache
+    const again = [];
+    const second = createClient(YT, undefined, again);
+    expect(await second.resolveStream(FIMAV)).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(again[0].cache).toBe("hit");
+  });
+
+  it("a cache hit returns the stored ID with no fetch and costs 1 subrequest", async () => {
+    respond(redirect(`https://www.youtube.com/watch?v=${ID}`));
+    await createClient(YT).resolveStream(FIMAV);
+    const fetch = respond();
+    const calls = [];
+    const second = createClient(YT, undefined, calls);
+    expect(await second.resolveStream(FIMAV)).toBe(ID);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(calls).toEqual([{ path: `stream:${FIMAV}`, cache: "hit", status: null, ms: expect.any(Number) }]);
+    expect(second.remaining()).toBe(MAX_OUTBOUND - 1);
+  });
+
+  it("a stored entry with a bad ID resolves to null", async () => {
+    await caches.default.put(new Request(streamKey(FIMAV)), Response.json({ id: "<script>" }, {
+      headers: { "X-Cache-Ttl": "120", "X-Cached-At": String(Date.now()) } }));
+    const fetch = respond();
+    expect(await createClient(YT).resolveStream(FIMAV)).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("caches for CACHE_TTL_FINAL with final: true and CACHE_TTL otherwise", async () => {
+    respond(redirect(`https://youtu.be/${ID}`), redirect(`https://youtu.be/${ID}`));
+    const client = createClient(YT);
+    await client.resolveStream(FIMAV, { final: true });
+    await client.resolveStream("https://other.example/stream");
+    expect(stored(0)[1].headers.get("X-Cache-Ttl")).toBe("86400");
+    expect(stored(1)[1].headers.get("X-Cache-Ttl")).toBe("120");
+  });
+
+  for (const url of ["javascript:alert(1)", "ftp://x/y", "not a url", null, 42]) {
+    it(`a non-http(s) url (${url}) makes no fetch and no cache call`, async () => {
+      const fetch = respond();
+      const match = vi.spyOn(caches.default, "match");
+      const calls = [];
+      const client = createClient(YT, undefined, calls);
+      expect(await client.resolveStream(url)).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(match).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+      expect(client.remaining()).toBe(MAX_OUTBOUND);
+    });
+  }
+
+  it("no YOUTUBE_API_KEY makes no fetch and no cache call", async () => {
+    const fetch = respond();
+    const match = vi.spyOn(caches.default, "match");
+    const client = createClient(ENV);
+    expect(await client.resolveStream(FIMAV)).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(match).not.toHaveBeenCalled();
+    expect(client.remaining()).toBe(MAX_OUTBOUND);
+  });
+
+  it("fewer than STREAM_MAX_HOPS + 2 left: no subrequest and null", async () => {
+    const fetch = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", fetch);
+    const client = createClient(YT);
+    for (let i = 0; i < 46; i++) await client(`2026/events/${i}`, undefined, { cache: false });
+    expect(client.remaining()).toBe(4);
+    expect(await client.resolveStream(FIMAV)).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(46);
+    expect(client.remaining()).toBe(4);
+  });
+
+  it("a failing cache gives null and never throws", async () => {
+    respond();
+    vi.spyOn(caches.default, "match").mockRejectedValue(new Error("cache down"));
+    expect(await createClient(YT).resolveStream(FIMAV)).toBeNull();
   });
 });

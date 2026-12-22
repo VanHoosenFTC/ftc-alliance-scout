@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { API_BASE, ApiError, createClient } from "../src/ftc.js";
 import {
-  WATCH_LEAD_IN, allianceTeams, computeOpr, eventStatus, eventSummary, eventVideos, eventYoutubeIds, isScored,
+  STREAM_MAX_RESOLVE, WATCH_LEAD_IN, allianceTeams, computeOpr, eventStatus, eventSummary, eventVideos, eventYoutubeIds, isScored,
   matchInstant, npQualAlliances, parseDate, solveLinear, teamEvent, teamInfo, teamSummary, todayUtc, watchUrl,
   youtubeId,
 } from "../src/summary.js";
@@ -767,6 +767,53 @@ describe("youtube watch links", () => {
       const untimed = fakeApi({ matches: [timed(null)] });
       expect((await eventSummary(untimed, 2026, ev, 1, TODAY)).matches[0].watchUrl).toBeNull();
       expect(untimed.videos).not.toHaveBeenCalled();
+    });
+
+    describe("redirecting stream links", () => {
+      const FIMAV = "https://fimav.us/live/2026/USMIMIQ2";
+      const redirected = { ...ev, liveStreamUrl: FIMAV, webcasts: [] };
+
+      it("a redirector that resolves gives the matches a watchUrl; videos still lists the original URL", async () => {
+        const api = fakeApi({ matches: [timed("2026-10-31T09:05:30")], videos: [DAY1], streams: { [FIMAV]: ID } });
+        const s = await eventSummary(api, 2026, redirected, 1, TODAY);
+        expect(api.resolveStream.mock.calls).toEqual([[FIMAV, { final: true }]]);
+        expect(api.videos.mock.calls).toEqual([[[ID]]]);
+        expect(s.matches[0].watchUrl).toBe(`https://www.youtube.com/watch?v=${ID}&t=320s`);
+        expect(s.videos).toEqual([FIMAV]);
+      });
+
+      it("a direct YouTube URL is never passed to resolveStream; IDs keep eventVideos order without duplicates",
+        async () => {
+          const mixed = { ...ev, liveStreamUrl: FIMAV, webcasts: [`https://youtu.be/${ID2}`, "https://b.example/s"] };
+          const api = fakeApi({ matches: [timed("2026-10-31T09:05:30")], videos: [DAY1],
+            streams: { [FIMAV]: ID, "https://b.example/s": ID2 } });
+          await eventSummary(api, 2026, mixed, 1, TODAY);
+          expect(api.resolveStream.mock.calls.map(([url]) => url)).toEqual([FIMAV, "https://b.example/s"]);
+          expect(api.videos.mock.calls).toEqual([[[ID, ID2]]]);
+        });
+
+      it("resolves at most STREAM_MAX_RESOLVE links per event", async () => {
+        const many = { ...ev, liveStreamUrl: undefined,
+          webcasts: Array.from({ length: STREAM_MAX_RESOLVE + 2 }, (_, i) => `https://r${i}.example/live`) };
+        const api = fakeApi({ matches: [timed("2026-10-31T09:05:30")] });
+        expect(STREAM_MAX_RESOLVE).toBe(3);
+        await eventSummary(api, 2026, many, 1, TODAY);
+        expect(api.resolveStream).toHaveBeenCalledTimes(STREAM_MAX_RESOLVE);
+        expect(api.videos).not.toHaveBeenCalled(); // nothing resolved: no IDs
+      });
+
+      it("no played match start times: no resolution", async () => {
+        const api = fakeApi({ matches: [timed(null)], streams: { [FIMAV]: ID } });
+        await eventSummary(api, 2026, redirected, 1, TODAY);
+        expect(api.resolveStream).not.toHaveBeenCalled();
+      });
+
+      it("upcoming events and the team summary make no resolution calls", async () => {
+        const api = fakeApi({ events: [{ ...EVENT_FUTURE, liveStreamUrl: FIMAV }], streams: { [FIMAV]: ID } });
+        await teamSummary(api, 2026, 1, TODAY);
+        await eventSummary(api, 2026, { ...EVENT_FUTURE, liveStreamUrl: FIMAV }, 1, TODAY);
+        expect(api.resolveStream).not.toHaveBeenCalled();
+      });
     });
 
     it("upcoming rows get no watchUrl field", async () => {

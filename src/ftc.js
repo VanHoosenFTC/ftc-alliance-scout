@@ -10,6 +10,14 @@ export const YOUTUBE_MAX_IDS = 50;
 export const MAX_OUTBOUND = 50;
 // Seasons the API accepts in ?season=, newest first; config() adds FTC_SEASON when it is missing
 export const SUPPORTED_SEASONS = [2026, 2025, 2024];
+// Most fetches one stream-link resolution makes, and the timeout of each
+export const STREAM_MAX_HOPS = 3;
+export const STREAM_TIMEOUT_MS = 3000;
+// Cache keys of resolved stream links live under a reserved host, so they never collide with an API URL
+const STREAM_CACHE_BASE = "https://ftc-alliance-scout.invalid/stream";
+const REDIRECTS = [301, 302, 303, 307, 308];
+const YOUTUBE_HOSTS = ["youtube.com", "www.youtube.com", "m.youtube.com"];
+const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -34,6 +42,23 @@ export function config(env) {
   };
 }
 
+const isHttp = (value) => typeof value === "string" && URL.canParse(value)
+  && ["http:", "https:"].includes(new URL(value).protocol);
+
+/** The YouTube video ID of a stream URL (watch?v=, /live/ or youtu.be/), or null for anything else. */
+export function youtubeId(value) {
+  if (!isHttp(value)) return null;
+  const url = new URL(value);
+  let id = null;
+  if (YOUTUBE_HOSTS.includes(url.hostname)) {
+    if (url.pathname === "/watch") id = url.searchParams.get("v");
+    else if (url.pathname.startsWith("/live/")) id = url.pathname.slice("/live/".length);
+  } else if (url.hostname === "youtu.be") {
+    id = url.pathname.slice(1);
+  }
+  return id !== null && YOUTUBE_ID.test(id) ? id : null;
+}
+
 export function buildUrl(path, params = {}) {
   const query = new URLSearchParams(
     Object.entries(params).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]),
@@ -48,7 +73,8 @@ export function buildUrl(path, params = {}) {
  * The client makes at most MAX_OUTBOUND subrequests: a cached call reserves its worst case (match, fetch,
  * put) before its first await and gives back what it didn't use. With fewer than 3 left a call skips the
  * cache and only fetches; with none left it throws ApiError 503. ftcGet.remaining() is the budget left.
- * ftcGet.videos(ids) is the YouTube videos.list call on the same budget (see below).
+ * ftcGet.videos(ids) is the YouTube videos.list call on the same budget, and ftcGet.resolveStream(url, opts)
+ * follows a stream link's redirects to a YouTube video ID (see below).
  */
 export function createClient(env, ctx, calls) {
   const { username, token, cacheTtl, cacheTtlFinal, configured, youtubeKey } = config(env);
@@ -102,6 +128,60 @@ export function createClient(env, ctx, calls) {
       return null; // network error, non-2xx or a bad body: no Watch links, and no error text anywhere
     } finally {
       entry.ms = Date.now() - started;
+    }
+  };
+
+  /**
+   * The YouTube video ID a stream link redirects to, or null: it never throws. Null with no key, a non-http(s)
+   * url or fewer than STREAM_MAX_HOPS + 2 subrequests left (match, hops, put), with no subrequest made. Follows
+   * at most STREAM_MAX_HOPS manual redirects, stops at the first YouTube Location without fetching it, and never
+   * reads a body or sends credentials. The outcome, null included, is cached under the original url for
+   * CACHE_TTL_FINAL with opts.final, else CACHE_TTL; only the ID is stored.
+   */
+  ftcGet.resolveStream = async (url, opts = {}) => {
+    if (!youtubeKey || !isHttp(url) || MAX_OUTBOUND - used < STREAM_MAX_HOPS + 2) return null;
+    used += STREAM_MAX_HOPS + 2;
+    const entry = { path: `stream:${url}`, cache: "miss", status: null, ms: 0 };
+    calls?.push(entry);
+    const started = Date.now();
+    let hops = 0;
+    try {
+      const data = await fetchCached(`${STREAM_CACHE_BASE}?url=${encodeURIComponent(url)}`,
+        opts.final ? cacheTtlFinal : cacheTtl, entry, async () => ({ id: await followStream(url) }));
+      return typeof data?.id === "string" && YOUTUBE_ID.test(data.id) ? data.id : null;
+    } catch {
+      return null;
+    } finally {
+      // fetchCached accounts for a match, one fetch and a put: give back the hops it didn't make
+      used -= entry.cache === "hit" ? STREAM_MAX_HOPS - 1 : STREAM_MAX_HOPS - hops;
+      entry.ms = Date.now() - started;
+    }
+
+    async function followStream(current) {
+      for (let hop = 0; hop < STREAM_MAX_HOPS; hop++) {
+        hops++;
+        let resp;
+        try {
+          resp = await fetch(current, {
+            method: "GET",
+            redirect: "manual",
+            signal: AbortSignal.timeout(STREAM_TIMEOUT_MS),
+            headers: { "User-Agent": "ftc-alliance-scout" },
+          });
+        } catch {
+          return null; // network error or timeout
+        }
+        entry.status = resp.status;
+        resp.body?.cancel().catch(() => {}); // the body is never read
+        const location = resp.headers.get("Location");
+        if (!REDIRECTS.includes(resp.status) || !location || !URL.canParse(location, current)) return null;
+        const next = new URL(location, current).href;
+        const id = youtubeId(next);
+        if (id) return id;
+        if (!isHttp(next)) return null;
+        current = next;
+      }
+      return null; // still redirecting after STREAM_MAX_HOPS fetches
     }
   };
   return ftcGet;

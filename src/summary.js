@@ -1,6 +1,8 @@
 // Analytics and team summaries. `api` is an ftcGet(path, params, opts) function from createClient.
 
-import { ApiError } from "./ftc.js";
+import { ApiError, youtubeId } from "./ftc.js";
+
+export { youtubeId };
 
 const get = (obj, key) => obj[key] ?? null;
 export const round2 = (x) => Number(x.toFixed(2));
@@ -125,23 +127,8 @@ export function eventVideos(ev) {
 
 // Seconds a Watch link starts before the match's actualStartTime
 export const WATCH_LEAD_IN = 10;
-const YOUTUBE_HOSTS = ["youtube.com", "www.youtube.com", "m.youtube.com"];
-const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
-
-/** The YouTube video ID of a stream URL (watch?v=, /live/ or youtu.be/), or null for anything else. */
-export function youtubeId(value) {
-  if (typeof value !== "string" || !URL.canParse(value)) return null;
-  const url = new URL(value);
-  if (!["http:", "https:"].includes(url.protocol)) return null;
-  let id = null;
-  if (YOUTUBE_HOSTS.includes(url.hostname)) {
-    if (url.pathname === "/watch") id = url.searchParams.get("v");
-    else if (url.pathname.startsWith("/live/")) id = url.pathname.slice("/live/".length);
-  } else if (url.hostname === "youtu.be") {
-    id = url.pathname.slice(1);
-  }
-  return id !== null && YOUTUBE_ID.test(id) ? id : null;
-}
+// Most redirecting stream links resolved per event (each needs 5 subrequests left)
+export const STREAM_MAX_RESOLVE = 3;
 
 /** The event's YouTube video IDs, in eventVideos order, without duplicates. */
 export function eventYoutubeIds(ev) {
@@ -381,10 +368,21 @@ export async function eventSummary(api, season, ev, team, today) {
     out.upcomingMatches = upcoming.sort((x, y) => x.matchNumber - y.matchNumber);
   }
 
-  // Watch links: one YouTube call for the stream times, only when some played match has a start time
-  const ids = eventYoutubeIds(ev);
-  if (ids.length && [...starts.values()].some(Boolean)) {
-    const items = await api.videos(ids);
+  // Watch links: one YouTube call for the stream times, only when some played match has a start time;
+  // a stream link that isn't a YouTube URL first has its redirects followed, for at most STREAM_MAX_RESOLVE links
+  if ([...starts.values()].some(Boolean)) {
+    const found = [];
+    let resolved = 0;
+    for (const url of eventVideos(ev)) {
+      let id = youtubeId(url);
+      if (!id && resolved < STREAM_MAX_RESOLVE) {
+        resolved++;
+        id = await api.resolveStream(url, opts);
+      }
+      if (id) found.push(id);
+    }
+    const ids = [...new Set(found)];
+    const items = ids.length ? await api.videos(ids) : null;
     if (items) {
       const streams = streamSpans(items, ids);
       for (const [entry, time] of starts) entry.watchUrl = watchUrl(matchInstant(time, ev.timezone), streams);

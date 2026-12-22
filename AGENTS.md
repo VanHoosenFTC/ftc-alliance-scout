@@ -38,11 +38,28 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   that match, or `null` (`upcomingMatches` entries have no such field). It needs the
   optional `YOUTUBE_API_KEY` Worker secret (or `.dev.vars` entry); without it the
   feature is off, no YouTube call is made and every `watchUrl` is `null`. `youtubeId`
-  in `summary.js` takes a video ID (exactly 11 of `[A-Za-z0-9_-]`) from a
+  (in `ftc.js`, re-exported from `summary.js`) takes a video ID (exactly 11 of
+  `[A-Za-z0-9_-]`) from a
   `youtube.com`, `www.youtube.com` or `m.youtube.com` `/watch?v=<id>` or `/live/<id>`
   URL, or a `youtu.be/<id>` one; `eventYoutubeIds` collects them from `eventVideos`
-  in order. When the event has an ID and some played match has an `actualStartTime`,
-  `ftcGet.videos(ids)` makes one `videos.list?part=liveStreamingDetails` call for up
+  in order. When some played match has an `actualStartTime`, each `eventVideos` URL
+  that isn't a YouTube URL (a redirector such as `https://fimav.us/live/2026/USMIMIQ2`),
+  at most `STREAM_MAX_RESOLVE` (3, in `summary.js`) per event, in order, goes through
+  `ftcGet.resolveStream(url, { final })`. It needs the key, an http(s) URL and
+  `STREAM_MAX_HOPS + 2` (5) subrequests left (else `null` with no subrequest), reserves
+  them and gives back what it didn't use. It follows at most `STREAM_MAX_HOPS` (3)
+  redirects by hand (GET, `redirect: "manual"`, `AbortSignal.timeout(STREAM_TIMEOUT_MS)`,
+  3000 ms, only a `User-Agent` header: no credentials, key or cookies), never reads a
+  body, resolves each 301/302/303/307/308 `Location` against the current URL and stops
+  at the first YouTube one without fetching it; any other status, no `Location`, a
+  non-http(s) target, a network error or timeout, or too many hops gives `null`. It
+  never throws. The outcome, `null` included, is cached as only `{ "id": ... }` under
+  `https://ftc-alliance-scout.invalid/stream?url=<encoded url>` for `CACHE_TTL_FINAL`
+  when the event is completed, else `CACHE_TTL`, and logged in `ftc` as
+  `stream:<url>` (`cache`, the last hop's `status`, `ms`). Nothing else from the
+  redirector reaches a response, and `videos` still holds the original URLs. The direct
+  and resolved IDs, in `eventVideos` order without duplicates, then go to
+  `ftcGet.videos(ids)`, which makes one `videos.list?part=liveStreamingDetails` call for up
   to 50 IDs. That call shares the client's `MAX_OUTBOUND` counter (it needs 3 left, or
   it is skipped), is always cached under its URL without `key` (`CACHE_TTL_FINAL` once
   every returned stream has an `actualEndTime`, else `CACHE_TTL`), is logged in `ftc`
@@ -65,10 +82,11 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   over several Cloudflare locations multiply it, so 2 locations watching every
   live event all day would pass 10,000; then YouTube answers 403 and links are `null`
   until the quota resets.
-  Each event request is its own Worker invocation and costs at most 18
+  Each event request is its own Worker invocation and costs at most 33
   subrequests on a cold cache: 3 for the events call, plus 9 for a completed
   event (matches, rankings, scores) or 12 for a live one (plus the schedule call),
-  plus at most 3 for the YouTube call.
+  plus at most 15 for stream-link resolution (5 per resolution) and at most 3 for
+  the YouTube call.
   `/api/config` returns `{ season, seasons, configured }`: `seasons` is
   `SUPPORTED_SEASONS` (`[2026, 2025, 2024]`, defined in `src/ftc.js`) plus
   `FTC_SEASON` if it is missing, newest first. Every `/api/*` route returns 400
