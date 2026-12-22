@@ -271,6 +271,9 @@ button.primary:disabled { opacity: .6; cursor: default; }
   .alliances { grid-template-columns: 1fr; }
 }
 @media (max-width: 480px) {
+  /* the season picker drops under the name when the label doesn't fit beside it, flush left */
+  .brand { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+  .season-select { margin-left: 0; }
   #team-form { flex-wrap: wrap; }
   #team-form .team-picker, #team-form button { flex: 1 1 100%; }
   .match-open-label { display: none; }
