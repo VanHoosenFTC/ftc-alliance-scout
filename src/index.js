@@ -14,6 +14,13 @@ function json(status, payload) {
   });
 }
 
+/** The warning for a 429, naming the upstream that answered: YouTube, a stream link, or the FTC API. */
+function rateLimitMessage(path) {
+  if (path.startsWith("youtube/")) return "YouTube API rate limited (429)";
+  if (path.startsWith("stream:")) return "Stream link rate limited (429)";
+  return "FTC API rate limited (429)";
+}
+
 const ROUTES = [
   ["/api/config", /^\/api\/config$/],
   ["/api/teams/search", /^\/api\/teams\/search$/],
@@ -140,7 +147,10 @@ export default {
     const secret = Boolean(env.ADMIN_PATH) && url.pathname.includes(env.ADMIN_PATH);
     const name = route ?? (secret ? "(redacted)" : url.pathname);
     for (const call of calls.filter((c) => c.status === 429)) {
-      console.warn(JSON.stringify({ msg: "FTC API rate limited (429)", route: name, path: call.path }));
+      console.warn(JSON.stringify({ msg: rateLimitMessage(call.path), route: name, path: call.path }));
+    }
+    for (const call of calls.filter((c) => c.reason === "quotaExceeded")) {
+      console.warn(JSON.stringify({ msg: "YouTube quota exceeded (403)", route: name, path: call.path }));
     }
     console.log(JSON.stringify({
       route: name,
