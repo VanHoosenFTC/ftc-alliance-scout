@@ -23,9 +23,25 @@ export function fmtDates(start, end) {
   if (s.toDateString() === e.toDateString()) return s.toLocaleDateString(undefined, opts);
   return `${s.toLocaleDateString(undefined, { month: "short", day: "numeric" })} – ${e.toLocaleDateString(undefined, opts)}`;
 }
-// A season as the picker labels it: 2026 → "2026–27".
+// A season's year range, as the History view labels it: 2026 → "2026–27".
 export function seasonLabel(y) {
   return `${y}–${String(y + 1).slice(2)}`;
+}
+// Each season's FTC game name, as the season picker shows it after the year range.
+export const GAME_NAMES = {
+  2019: "SKYSTONE",
+  2020: "ULTIMATE GOAL",
+  2021: "FREIGHT FRENZY",
+  2022: "POWERPLAY",
+  2023: "CENTERSTAGE",
+  2024: "INTO THE DEEP",
+  2025: "DECODE",
+  2026: "BIOBUZZ",
+};
+// A season picker option: 2026 → "2026–27 · BIOBUZZ", or the year range alone with no known name.
+export function seasonOptionLabel(y) {
+  const name = GAME_NAMES[y];
+  return name ? `${seasonLabel(y)} · ${name}` : seasonLabel(y);
 }
 export function ordinal(n) {
   const s = ["th", "st", "nd", "rd"], v = n % 100;

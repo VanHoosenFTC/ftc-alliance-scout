@@ -12,7 +12,7 @@ describe("boot and the season picker", () => {
     const select = $("season-select");
     expect(select.hidden).toBe(false);
     expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([
-      ["2026", "2026–27"], ["2025", "2025–26"], ["2024", "2024–25"],
+      ["2026", "2026–27 · BIOBUZZ"], ["2025", "2025–26 · DECODE"], ["2024", "2024–25 · INTO THE DEEP"],
     ]);
     expect(select.value).toBe("2026");
     expect(visible("view-select")).toBe(true);
