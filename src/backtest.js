@@ -16,7 +16,8 @@ const byKeys = (...keys) => (a, b) => {
 /** One event's dates, npOPRs, qual match counts per team and alliance score totals, from all its matches. */
 function prepare(ev) {
   const start = parseDate(ev.dateStart) || "";
-  const end = parseDate(ev.dateEnd) || start;
+  const listedEnd = parseDate(ev.dateEnd);
+  const end = listedEnd && listedEnd > start ? listedEnd : start; // never before its start, so it can't see itself
   const alliances = npQualAlliances(ev.matches || []);
   const counts = new Map();
   for (const [ts] of alliances) for (const t of ts) counts.set(t, (counts.get(t) || 0) + 1);

@@ -188,6 +188,16 @@ describe("backtest", () => {
     expect(result.predictions[7].lastEvent[0]).toBeCloseTo(30, 4);
   });
 
+  it("treats an end date before the start as the start, so an event never sees itself", () => {
+    const result = backtest([
+      ev("A", "2026-10-01", "2026-10-01", [q(1, [1, 2], [3, 4], 30, 10)]),
+      ev("B", "2026-10-05", "2026-10-03", [q(1, [1, 2], [3, 4], 99, 1)]), // ends before it starts
+      ev("C", "2026-10-06", "2026-10-06", [q(1, [1, 2], [3, 4], 30, 10)]),
+    ]);
+    expect(find(result, "B", 1).lastEvent[0]).toBeCloseTo(30, 4); // A's npOPRs, not B's own 99
+    expect(find(result, "C", 1).lastEvent[0]).toBeCloseTo(99, 4); // B counts as ended on 10-05
+  });
+
   it("handles an event without a match list and no events", () => {
     expect(backtest([{ code: "E", dateStart: "2026-10-01" }]).matches).toBe(0);
     const empty = backtest([]);
