@@ -438,7 +438,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `ordinal`), the `GAME_NAMES` table,
   `isWebUrl`, `videoLinks`, `niceStep`, `seasonNumbers`, `leftOutNote`,
   `historyLabel`, `oprChart(events, teamNumber, width)`, `historyChart(d, width)`,
-  `matchTeams(m, teamNumber)`, `predictedScores(slots)`, `allianceSum(slots, a,
+  `matchTeams(m, teamNumber)`, `predictedScores(slots, key)` (sums each alliance's
+  floored `key`, `"opr"` by default), `allianceSum(slots, a,
   key, floored)`, `strategyNotes(slots, a, other)` and the thresholds; it never
   touches `document`, `window`, `localStorage` or `fetch`, so `app.js` passes in
   `window.innerWidth`, the viewed team number and its `slots`. The team view renders from the summary
@@ -455,7 +456,11 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   left out of these numbers when any did. Every total OPR value in the front end is
   labelled "npOPR" (the stats cards "Best npOPR", whose sub-line "Non-penalty OPR,
   quals" explains the term, and "Latest npOPR"; each event card; the chart; the
-  builder); auto and teleop keep their labels. The team view shows an inline-SVG
+  builder); auto and teleop keep their labels. The alliance-scout rating is never
+  labelled npOPR: a fifth stats card "Scout rating" shows the summary's top-level
+  `rating`, with the sub-line "Alliance-scout rating: npOPR pulled toward past
+  events, not npOPR", and each loaded live or completed event card adds a "Scout
+  rating" figure (its `rating`) after npOPR; a `null` rating shows "—". The team view shows an inline-SVG
   "npOPR by event" chart with each point's npOPR labelled, then "Live events" (only
   when an event is live), "Upcoming events" and "Past events" (completed only,
   newest first). Past and live event cards show one "Watch video" link per
@@ -464,7 +469,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   naming the event and "opens in a new tab". A live event card's matches are open, in two
   groups:
   "Completed" (scored match rows) and "Upcoming" (`upcomingMatches` rows with the
-  predicted score, or "—"). Each match row shows an accent-coloured
+  predicted score, or "—", then a second line "rating R-B" from `ratingRed`/`ratingBlue`,
+  or "rating —" when either is `null`). Each match row shows an accent-coloured
   "Alliance builder ›" chip at its right edge ("Builder ›" at 480px and below)
   and a visually hidden "Open in alliance builder" for screen readers, and each
   "Matches" section with at least one row starts with a one-line tap hint in an
@@ -515,7 +521,17 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   once all have settled), with the season latest from `seasonNumbers` (and the
   same left-out note when any event failed and the slot isn't using an OPR
   "at this event"), and a
-  prediction from the npOPR sums. Each
+  prediction from the npOPR sums. Each slot also shows its "Scout rating": the
+  team's `rating` at the builder's event when its merged entry there has a numeric
+  one ("at this event"), else the summary's `rating` ("season"), else "no scout
+  rating yet". Below the npOPR prediction (`#alliance-prediction`, unchanged), a
+  second block `#alliance-rating-prediction`, drawn by the same `renderPrediction`
+  with its own labels, shows the heading "Alliance-scout rating prediction", then
+  "Red/Blue predicted (rating)" from `predictedScores(slots, "rating")`, a bar
+  labelled "Rating: Red …", the verdict and "Negative ratings count as 0 in the
+  prediction." when any is negative; unless all four slots are ready with a
+  numeric rating it shows "No rating prediction yet. Waiting on: …" instead. The
+  strategy notes and alliance sums use npOPR only. Each
   alliance panel shows each team's npOPR, auto and teleop OPR, the alliance
   sums, and rule-based strategy notes grouped as Game plan, Autonomous, Teleop
   and Defense. Each note leads with an instruction to the drive team, one call
