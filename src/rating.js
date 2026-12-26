@@ -5,21 +5,35 @@ import { solveLinear } from "./summary.js";
 
 export const PRIOR_WEIGHT = 2; // matches' worth of evidence the prior counts for in the at-event solve
 export const PRIOR_SHRINK = 1; // matches' worth of field average a team's prior is shrunk toward
-export const RECENCY_DECAY = 0.5; // per-event weight multiplier, going back from the most recent earlier event
+export const PRIOR_HALF_LIFE_DAYS = 56; // days after which an earlier event's weight in the prior halves
+export const FIELD_WINDOW_DAYS = 28; // days of events ending up to a date that make the field average at that date
+export const FIELD_MIN_ALLIANCES = 200; // fewer alliances in the window: the field average is the season to date
+export const DRIFT_MIN = 0.67; // lowest season-drift factor applied to an earlier npOPR
+export const DRIFT_MAX = 1.5; // highest season-drift factor applied to an earlier npOPR
 export const ALLIANCE_SIZE = 2; // teams per alliance
 
+const DAY_MS = 86400000;
+
+/** Whole UTC days from one YYYY-MM-DD date to another (negative when `to` is earlier). */
+export function daysBetween(from, to) {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS);
+}
+
 /**
- * A team's prior rating from its earlier events, oldest first, as [{ opr, matches }]: the recency-weighted mean
- * of its npOPRs (weight = matches · RECENCY_DECAY^k, k = 0 for the latest), shrunk toward fieldMean.
+ * A team's prior rating at an event starting on `start` (YYYY-MM-DD), from its earlier events as
+ * [{ opr, matches, end, fieldThen }]: (PRIOR_SHRINK · fieldMean + Σ w · opr · drift) / (PRIOR_SHRINK + Σ w), with
+ * w = matches · 0.5^(days / PRIOR_HALF_LIFE_DAYS), days = max(0, whole days from `end` to `start`), and
+ * drift = clamp(fieldNow / fieldThen, DRIFT_MIN, DRIFT_MAX), or 1 when either field average is null or not positive.
  */
-export function teamPrior(history, fieldMean) {
+export function teamPrior(history, fieldMean, start, fieldNow) {
   let sum = PRIOR_SHRINK * fieldMean;
   let weight = PRIOR_SHRINK;
-  history.forEach(({ opr, matches }, i) => {
-    const w = matches * RECENCY_DECAY ** (history.length - 1 - i);
-    sum += w * opr;
+  for (const { opr, matches, end, fieldThen } of history) {
+    const w = matches * 0.5 ** (Math.max(0, daysBetween(end, start)) / PRIOR_HALF_LIFE_DAYS);
+    const drift = fieldNow > 0 && fieldThen > 0 ? Math.min(DRIFT_MAX, Math.max(DRIFT_MIN, fieldNow / fieldThen)) : 1;
+    sum += w * opr * drift;
     weight += w;
-  });
+  }
   return sum / weight;
 }
 

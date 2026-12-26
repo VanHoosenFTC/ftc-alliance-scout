@@ -1,7 +1,11 @@
 // Leakage-free backtest: replays completed events in date order and predicts each qual match from earlier data
-// only, scoring the rating model next to two npOPR baselines. Pure; the Worker doesn't use this module.
+// only, scoring the rating model next to two npOPR baselines. Pure; the Worker doesn't use this module. The rating's
+// prior discounts each earlier event by how long ago it ended and scales it by the field's drift since, both taken
+// from events that ended before the current one started.
 
-import { ALLIANCE_SIZE, predictAlliance, ratedOpr, teamPrior } from "./rating.js";
+import {
+  ALLIANCE_SIZE, FIELD_MIN_ALLIANCES, FIELD_WINDOW_DAYS, daysBetween, predictAlliance, ratedOpr, teamPrior,
+} from "./rating.js";
 import { computeOpr, npQualAlliances, parseDate } from "./summary.js";
 
 export const MODELS = ["atEvent", "lastEvent", "rating"];
@@ -23,6 +27,29 @@ function prepare(ev) {
   for (const [ts] of alliances) for (const t of ts) counts.set(t, (counts.get(t) || 0) + 1);
   return { ev, code: ev.code || "", start, end, oprs: computeOpr(alliances), counts,
     scoreSum: alliances.reduce((s, [, score]) => s + score, 0), allianceCount: alliances.length };
+}
+
+/**
+ * The field average at `date` over pooled events [{ end, scoreSum, allianceCount }]: mean alliance score / ALLIANCE_SIZE
+ * over the events ending in the FIELD_WINDOW_DAYS before it (on `date` too when `inclusive`), or over every pooled
+ * event ending by then when fewer than FIELD_MIN_ALLIANCES alliances fall in the window; null with no alliances.
+ */
+export function fieldAverage(pool, date, inclusive) {
+  let windowSum = 0;
+  let windowCount = 0;
+  let allSum = 0;
+  let allCount = 0;
+  for (const { end, scoreSum, allianceCount } of pool) {
+    if (inclusive ? end > date : end >= date) continue;
+    allSum += scoreSum;
+    allCount += allianceCount;
+    if (daysBetween(end, date) <= FIELD_WINDOW_DAYS) {
+      windowSum += scoreSum;
+      windowCount += allianceCount;
+    }
+  }
+  if (windowCount >= FIELD_MIN_ALLIANCES) return windowSum / windowCount / ALLIANCE_SIZE;
+  return allCount ? allSum / allCount / ALLIANCE_SIZE : null;
 }
 
 /** The event's scored qual matches with two alliances, as [matchNumber, [[red, score], [blue, score]]], in order. */
@@ -57,7 +84,8 @@ function metrics(records, total) {
 export function backtest(events) {
   const prepared = events.map(prepare).sort(byKeys("start", "end", "code"));
   const byEnd = prepared.filter((p) => p.end).sort(byKeys("end", "start", "code"));
-  const history = new Map(); // team → [{ opr, matches }], oldest first (end, start, code)
+  const history = new Map(); // team → [{ opr, matches, end, fieldThen }], oldest first (end, start, code)
+  const pool = []; // events that ended before the current one started
   let ptr = 0;
   let pastSum = 0;
   let pastCount = 0;
@@ -66,16 +94,24 @@ export function backtest(events) {
   let total = 0;
 
   for (const p of prepared) {
-    // events that ended strictly before this one started join every team's history
+    // events that ended strictly before this one started join the pool and every team's history; each one's field
+    // average is taken once all of them are in, so every event ending on or before its end is pooled
+    const joined = [];
     while (ptr < byEnd.length && byEnd[ptr].end < p.start) {
       const q = byEnd[ptr++];
-      for (const [t, opr] of q.oprs) {
-        if (!history.has(t)) history.set(t, []);
-        history.get(t).push({ opr, matches: q.counts.get(t) });
-      }
+      pool.push(q);
+      joined.push(q);
       pastSum += q.scoreSum;
       pastCount += q.allianceCount;
     }
+    for (const q of joined) {
+      const fieldThen = fieldAverage(pool, q.end, true);
+      for (const [t, opr] of q.oprs) {
+        if (!history.has(t)) history.set(t, []);
+        history.get(t).push({ opr, matches: q.counts.get(t), end: q.end, fieldThen });
+      }
+    }
+    const fieldNow = fieldAverage(pool, p.start, false);
     const earlier = []; // alliances of qual matches at this event with a lower matchNumber
     let pending = [];
     let pendingNumber = null;
@@ -94,7 +130,7 @@ export function backtest(events) {
       if (count) {
         const fieldMean = (pastSum + earlier.reduce((s, [, score]) => s + score, 0)) / count / ALLIANCE_SIZE;
         const priors = new Map([...new Set([...earlier.flatMap(([ts]) => ts), ...teams])]
-          .map((t) => [t, teamPrior(history.get(t) || [], fieldMean)]));
+          .map((t) => [t, teamPrior(history.get(t) || [], fieldMean, p.start, fieldNow)]));
         rating = ratedOpr(earlier, priors, fieldMean);
       }
       const prediction = { code: p.code, matchNumber: number, actual: [actRed, actBlue] };

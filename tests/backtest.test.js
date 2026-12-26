@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MODELS, backtest, formatTable } from "../src/backtest.js";
-import { predictAlliance, ratedOpr, teamPrior } from "../src/rating.js";
+import { MODELS, backtest, fieldAverage, formatTable } from "../src/backtest.js";
+import { DRIFT_MAX, PRIOR_HALF_LIFE_DAYS, predictAlliance, ratedOpr, teamPrior } from "../src/rating.js";
 import { computeOpr } from "../src/summary.js";
 import { match } from "./fixtures.js";
 
@@ -59,11 +59,12 @@ describe("backtest", () => {
     expect(lastEvent.scoreMae).toBeCloseTo(10, 4);
     expect(lastEvent.marginMae).toBeCloseTo(10, 4);
 
-    // rating: every match but the very first; its priors come from A's npOPRs once B starts
-    const prior = (hist, fm) => new Map([1, 2, 3, 4].map((t) => [t, teamPrior(hist(t), fm)]));
+    // rating: every match but the very first; its priors come from A's npOPRs once B starts, 8 days after A's end,
+    // with the field average 120 / 6 / 2 = 10 both at A's end and at B's start (drift 1)
+    const prior = (hist, fm) => new Map([1, 2, 3, 4].map((t) => [t, teamPrior(hist(t), fm, "2026-10-10", 10)]));
     const none = () => [];
     const oprA = computeOpr([[[1, 2], 30], [[3, 4], 10], [[1, 3], 20], [[2, 4], 20], [[1, 4], 25], [[2, 3], 15]]);
-    const fromA = (t) => [{ opr: oprA.get(t), matches: 3 }];
+    const fromA = (t) => [{ opr: oprA.get(t), matches: 3, end: "2026-10-02", fieldThen: 10 }];
     const A = EVENT_A.matches;
     const B = EVENT_B.matches;
     const al = (m) => [[[m.teams[0].teamNumber, m.teams[1].teamNumber], m.scoreRedFinal],
@@ -82,6 +83,10 @@ describe("backtest", () => {
     });
     expectMetrics(rating, records, 1);
     expect(find(result, "A", 1).rating).toBeNull();
+    // B1 has no earlier match there, so its ratings are the priors: (10 + w·opr) / (1 + w), w = 3 · 0.5^(8/56)
+    const w = 3 * 0.5 ** (8 / PRIOR_HALF_LIFE_DAYS);
+    const p0 = (t) => (10 + w * oprA.get(t)) / (1 + w);
+    expect(find(result, "B", 1).rating).toEqual([expect.closeTo(p0(1) + p0(2), 8), expect.closeTo(p0(3) + p0(4), 8)]);
 
     // common: B2 and B3
     expect(result.common.matches).toBe(2);
@@ -96,7 +101,7 @@ describe("backtest", () => {
   });
 
   it("no leakage: a match's own score, later matches and overlapping or later events don't change it", () => {
-    const build = ({ own = 20, later = 35, overlap = 90, next = 70 } = {}) => [
+    const build = ({ own = 20, later = 35, overlap = 90, next = 70, across = 60 } = {}) => [
       EVENT_A,
       ev("B", "2026-10-10", "2026-10-11", [
         q(1, [1, 2], [3, 4], 40, 20),
@@ -105,17 +110,48 @@ describe("backtest", () => {
       ]),
       ev("O", "2026-10-02", "2026-10-10", [q(1, [1, 2], [3, 4], overlap, 5)]), // ends the day B starts
       ev("C", "2026-10-11", "2026-10-12", [q(1, [1, 2], [3, 4], next, 5)]), // starts the day B ends
+      ev("L", "2026-10-05", "2026-10-20", [q(1, [1, 3], [2, 4], across, 5)]), // started before B, ends after it
     ];
     const base = backtest(build());
-    for (const change of [{ own: 99 }, { later: 0 }, { overlap: 0 }, { next: 0 }]) {
+    expect(find(base, "B", 2).rating).toHaveLength(2);
+    for (const change of [{ own: 99 }, { later: 0 }, { overlap: 0 }, { next: 0 }, { across: 0 }]) {
       const other = backtest(build(change));
       expect(without(find(other, "B", 2))).toEqual(without(find(base, "B", 2)));
+      // the rating's history, field averages and drift ignore events ending on or after B's start
+      expect(find(other, "B", 1).rating).toEqual(find(base, "B", 1).rating);
     }
     expect(find(backtest(build({ own: 99 })), "B", 2).actual).toEqual([99, 40]);
     // the next match does see it
     expect(without(find(backtest(build({ own: 99 })), "B", 3))).not.toEqual(without(find(base, "B", 3)));
     // overlapping events aren't earlier: B's lastEvent values are A's npOPRs
     expect(find(base, "B", 2).lastEvent[0]).toBeCloseTo(20, 4);
+  });
+
+  it("scales the prior by the field's drift: the 28-day window at 200 alliances, the season to date below", () => {
+    // O: EVENT_A's three matches 34 times (204 alliances, field 10, the same npOPRs), ending 70 days before B.
+    // R: teams 5-8 at double the scores, ending 9 days before B: field 20 over 200+ alliances.
+    const reps = (n, [t1, t2, t3, t4], scale) => Array.from({ length: n }, (_, i) => [
+      q(3 * i + 1, [t1, t2], [t3, t4], 30 * scale, 10 * scale),
+      q(3 * i + 2, [t1, t3], [t2, t4], 20 * scale, 20 * scale),
+      q(3 * i + 3, [t1, t4], [t2, t3], 25 * scale, 15 * scale),
+    ]).flat();
+    const O = ev("O", "2026-07-31", "2026-08-01", reps(34, [1, 2, 3, 4], 1));
+    const run = (n) => {
+      const R = ev("R", "2026-10-01", "2026-10-01", reps(n, [5, 6, 7, 8], 2));
+      return backtest([O, R, ev("B", "2026-10-10", "2026-10-10", [q(1, [1, 2], [3, 4], 30, 10)])]);
+    };
+    const expected = (fieldNow, fieldMean) => {
+      const hist = (opr) => [{ opr, matches: 102, end: "2026-08-01", fieldThen: 10 }];
+      const p = (opr) => teamPrior(hist(opr), fieldMean, "2026-10-10", fieldNow);
+      return [expect.closeTo(p(17.5) + p(12.5), 5), expect.closeTo(p(2.5) + p(7.5), 5)];
+    };
+    // 204 alliances in R's window: fieldNow is R's 20, a drift of 2 clamped to DRIFT_MAX
+    const windowed = find(run(34), "B", 1).rating;
+    expect(windowed).toEqual(expected(20, (4080 + 8160) / 408 / 2));
+    const w = 102 * 0.5 ** (70 / 56);
+    expect(windowed[0]).toBeCloseTo((2 * 15 + w * 30 * DRIFT_MAX) / (1 + w), 5);
+    // 198 alliances in the window: fieldNow falls back to the season to date, 12000 / 402 / 2
+    expect(find(run(33), "B", 1).rating).toEqual(expected(12000 / 804, 12000 / 804));
   });
 
   it("applies each model's skip rules", () => {
@@ -216,6 +252,37 @@ describe("backtest", () => {
     expect(result.models.atEvent).toMatchObject({ predicted: 1, winnerMatches: 0, winnerAccuracy: null });
     expect(result.models.atEvent.scoreMae).toBeCloseTo(10, 4);
     expect(result.models.atEvent.marginMae).toBeCloseTo(20, 4);
+  });
+});
+
+describe("fieldAverage", () => {
+  const e = (end, allianceCount, scoreSum) => ({ end, allianceCount, scoreSum });
+  const old = e("2026-09-01", 100, 1000); // 40 days before 10-11: outside the window
+
+  it("uses the FIELD_WINDOW_DAYS window when it holds at least 200 alliances", () => {
+    const pool = [old, e("2026-09-13", 120, 4800), e("2026-10-10", 80, 3200)]; // 28 days back and the day before
+    expect(fieldAverage(pool, "2026-10-11", false)).toBeCloseTo(8000 / 200 / 2, 10);
+    // the 29th day back is outside it: 80 alliances left, so the season to date
+    expect(fieldAverage(pool, "2026-10-12", false)).toBeCloseTo(9000 / 300 / 2, 10);
+  });
+
+  it("falls back to the season-to-date mean below 200 alliances", () => {
+    const pool = [old, e("2026-10-05", 199, 7960)];
+    expect(fieldAverage(pool, "2026-10-11", false)).toBeCloseTo(8960 / 299 / 2, 10);
+  });
+
+  it("counts events ending on the date only when inclusive, and never later ones", () => {
+    const pool = [e("2026-10-01", 10, 100), e("2026-10-05", 10, 300), e("2026-10-09", 10, 900)];
+    expect(fieldAverage(pool, "2026-10-05", true)).toBeCloseTo(400 / 20 / 2, 10);
+    expect(fieldAverage(pool, "2026-10-05", false)).toBeCloseTo(100 / 10 / 2, 10);
+    // a window of 200 counts the day itself when inclusive
+    expect(fieldAverage([old, e("2026-10-05", 200, 6000)], "2026-10-05", true)).toBeCloseTo(15, 10);
+  });
+
+  it("is null with no alliances", () => {
+    expect(fieldAverage([], "2026-10-05", false)).toBeNull();
+    expect(fieldAverage([e("2026-10-01", 0, 0)], "2026-10-05", false)).toBeNull();
+    expect(fieldAverage([e("2026-10-05", 10, 100)], "2026-10-05", false)).toBeNull();
   });
 });
 
