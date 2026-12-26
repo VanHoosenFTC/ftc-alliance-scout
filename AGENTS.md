@@ -526,13 +526,15 @@ KV in `.wrangler/`. Repeat until its log line shows `"status":"complete"`. Never
 bash factory/checks.sh
 ```
 
-This runs `npm ci` and Vitest with coverage over `src/**`. It fails if line
-coverage or branch coverage is below **90%** in any single file under `src/`, new
-files included: the minimum is per file, not on the total. It prints every file's
-coverage, and also fails if a file under `src/` wasn't measured. Every new file and
-new behaviour in `src/` needs its own tests. The front end (`static/`) isn't measured here
-yet (see `npm run test:static` below). The minimums and the measured files are set in
-`checks.sh`, not in `vitest.config.js`, and factory jobs can't change them.
+This runs `npm ci` and Vitest with coverage over `src/**` and `static/**/*.js`. It
+fails if line coverage or branch coverage is below **90%** in any single file under
+`src/` or `static/`, new files included: the minimum is per file, not on the total.
+It prints every file's coverage, and also fails if a JS file under `src/` or
+`static/` wasn't measured. Every new file and new behaviour in `src/` or `static/`
+needs its own tests. It then runs the factory's Python tests in `factory/tests/`
+(`python3 -m unittest discover -s factory/tests -t factory/tests`, stdlib only). The
+minimums and the measured files are set in `checks.sh`, not in `vitest.config.js`,
+and factory jobs can't change them.
 
 To run the tests on their own: `npm test`.
 
@@ -542,7 +544,7 @@ npm run test:static
 
 This runs every test with coverage over `static/**/*.js` and fails if any single
 file there (`app.js`, `logic.js` and any new one) is below 90% line or branch
-coverage. `checks.sh` measures only `src/**` for now, so run it yourself after a
+coverage: the front-end half of what `checks.sh` measures, handy after a
 front-end change.
 
 ## Conventions
@@ -571,6 +573,18 @@ intake → spec → build → gate → review → approve, one PR per issue. Sta
 `factory/checks.sh`. Dashboard: `cd factory && python3 -m http.server 8100`, then
 open http://localhost:8100/dashboard.html (the app's default port is 8787, from
 `wrangler dev`).
+
+The gate (`factory/bin/gate`) also raises two flags, written as the `FLAGS:` header
+line (`FLAGS: security, dependencies` or `FLAGS: none`) and the `## Flags` section of
+`round-N/checks.md` and `merge-checks.md`. `security` fires when an added or removed
+line in `src/index.js` matches one of its input-validation rules (regex literals,
+`.test(`, `400`, `safeEqual`, `season`, `searchParams`, `EVENT_CODE`,
+`decodeURIComponent`, `ROUTES`) or the file is deleted or renamed; `job advance <id>
+review` then adds the security reviewer from `config.json` `surface_reviewers`.
+`dependencies` fires when an entry in `package.json` `dependencies` or
+`devDependencies` is added, removed or changed between the merge base and `HEAD`;
+`job merge` then sends the job to `needs-human` instead of merging, so a human
+reviews and merges it. Flags never fail the gate.
 
 Each job works in its own git worktree, a full checkout of the repo at
 `.worktrees/<job-id>` (gitignored). A tool run from the repo root that doesn't
