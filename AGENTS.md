@@ -36,6 +36,24 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `upcomingMatches`, sorted by `matchNumber`, each with `predictedRed`/
   `predictedBlue`: the alliance sums of the teams' npOPRs at that event, or `null`
   unless all four teams have one; every other event has `upcomingMatches: []`.
+  Every event response, upcoming ones included, has `rating`: the team's alliance-scout
+  rating (`walkRatings` in `src/rating.js`), rounded with `round2`, from the season's OPR
+  walk state (`seasonWalk` in `opr.js`, one KV read of `opr:<season>:walk`, started by
+  `index.js` alongside the FTC calls and passed to `teamEvent`/`eventSummary` as their
+  trailing `walk` parameter; omitted, every rating is `null`). Priors come from the walk
+  events with a numeric `allianceCount` whose end (never before their start) is before
+  the event's `dateStart`. A completed or live event solves `ratedOpr` over its scored
+  qual alliances, with the field mean over those alliances and the pooled events; a team
+  with no qual match there yet, and every team at an upcoming event (field mean from the
+  pooled events only, no further FTC call), gets its prior. Each `upcomingMatches` entry
+  also has `ratingRed`/`ratingBlue`: the `round2` of the unfloored sum of the alliance's
+  ratings, `null` unless both alliances have teams and every team has a rating.
+  `rating`, `ratingRed` and `ratingBlue` are `null` when the walk is missing (no binding,
+  a failed read, no key, or a `version` other than `OPR_WALK_VERSION`), the event has no
+  parseable `dateStart`, nothing is pooled and the event has no alliances, or building
+  them throws; that never changes the status or any other field. The walk read is a KV
+  read, not a subrequest, and adds no FTC, TOA or YouTube call or Cache API operation;
+  no KV read happens without the binding, and nothing is written.
   Each entry in `matches` has `watchUrl`, a link into the event's YouTube stream at
   that match, or `null` (`upcomingMatches` entries have no such field). Links come
   from The Orange Alliance (TOA) first, then are computed from stream times for the
@@ -206,7 +224,7 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   candidate included; a page's body is part of a hop already counted) and at most 3
   for the YouTube call. KV reads and writes are not counted in it (Cloudflare limits
   them separately); the YouTube records make at most 50 reads and 50 writes per
-  request.
+  request, plus the one `opr:<season>:walk` read for `rating`.
   `/api/config` returns `{ season, seasons, configured }`: `seasons` is
   `SUPPORTED_SEASONS` (`[2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019]`, defined in `src/ftc.js`) plus
   `FTC_SEASON` if it is missing, newest first. Every `/api/*` route returns 400
@@ -283,10 +301,15 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   (a non-number counts as 0), so the season rank is by best npOPR, the same value the
   team page shows.
   State lives in `TEAM_LIST` under `opr:<season>:walk` (`{ version, listLoadedAt,
-  events: { code: { dateStart, dateEnd, fetchedAt, final, oprs } } }`, kept for good),
+  events: { code: { dateStart, dateEnd, fetchedAt, final, oprs, scoreSum, allianceCount } } }`,
+  kept for good; `eventWalkData` builds the fetched fields: each `oprs` entry is
+  `[team, npOpr, qualMatches]`, `qualMatches` the team's `npQualAlliances` alliances there,
+  and `scoreSum`/`allianceCount` the sum and count of those alliances' non-penalty scores;
+  a list reload carries all three forward and a new code starts with `oprs: []` and no
+  totals),
   and each team's best npOPR under `opr:<season>`
   (`{ season, updatedAt, teams: [[number, bestOpr, code], ...] }`, best first). Every
-  walk write stores `version: OPR_WALK_VERSION` (2); a saved state of any other version
+  walk write stores `version: OPR_WALK_VERSION` (3); a saved state of any other version
   (or none) has no final events (`isFinal(state, e)`, used by `dueEvents`, `isComplete`
   and the admin view), and the next run that writes it stores every event it didn't
   fetch with `final: false`. That is a one-time repair: every event is refetched once,
@@ -317,7 +340,14 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   (`{ rank, of, topPercent, bestOpr, event }`, ties sharing a rank, `topPercent`
   rounded up and at least 1) from one KV read in `seasonOprRank`, or `null` when the
   key, the team or the binding is missing or the read fails; it never changes the
-  summary's status. It is separate from each event's in-event `oprRank`.
+  summary's status. It is separate from each event's in-event `oprRank`. It also adds a
+  top-level `rating`: the team's prior as of today (UTC) from the season's OPR walk
+  (`seasonRating(seasonWalk(...), team)`; walk events whose end is before today, field
+  mean from those events only), rounded with `round2`; a team with no earlier event gets
+  the field mean. It is `null` when the walk is missing (as for the event route), nothing
+  has ended yet, or building it throws, and never changes the status. So the summary makes
+  two KV reads (`opr:<season>` and `opr:<season>:walk`, in parallel with the FTC calls)
+  and the event route one; neither adds a subrequest.
   `/api/team/:n/history` returns `{ team, seasons: [{ season, rank, of, topPercent,
   bestOpr, event }, ...] }`, one entry per season of `config(env).seasons`, newest
   first, from `oprHistory` in `opr.js`: `seasonOprRank` for each season in parallel,
@@ -338,7 +368,13 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   Previews (so Previews have no `opr:<season>` and `oprRank` is `null` there). Preview FTC secrets live in the Preview base config. Never point
   `previews` at production resources.
 - `src/rating.js`, `src/backtest.js` and `src/backtest-cli.js`: a per-team rating
-  model and its backtest, not used by the Worker (nothing in `index.js` imports them).
+  model and its backtest. The Worker uses `rating.js` (through `summary.js` and
+  `opr.js`) for the routes' `rating` fields; `backtest.js` and `backtest-cli.js` are
+  still not used by the Worker (nothing in `index.js` imports them).
+  `walkPriors(state, start, teams)` builds the prior inputs from an OPR walk state the
+  way `backtest()` does, in one pass and with history only for the teams asked about,
+  and `walkRatings(state, start, alliances, teams)` turns them into ratings; `clampedEnd`
+  and `allianceTotals` are shared with backtest's `prepare`.
   `rating.js` is pure: the rating is npOPR solved by least squares with a ridge pull
   toward each team's prior, `(AᵀA + PRIOR_WEIGHT·I) r = Aᵀb + PRIOR_WEIGHT·prior`
   (`ratedOpr`, through `solveLinear`), where the prior (`teamPrior(history, fieldMean,
@@ -349,7 +385,7 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   (0.67–1.5; 1 when either is `null` or not positive), then shrunk toward the field mean
   by `PRIOR_SHRINK` matches; a team with no history or no match yet sits at its prior,
   so every team has a rating from its first match. A field average at a date
-  (`fieldAverage` in `backtest.js`) is the mean alliance non-penalty score over
+  (`fieldAverage` in `rating.js`, re-exported by `backtest.js`) is the mean alliance non-penalty score over
   `ALLIANCE_SIZE`, over the qual alliances of pooled events ending in the
   `FIELD_WINDOW_DAYS` (28) days up to it (`fieldThen`, at an earlier event's end, counts
   events ending on that date, the event itself included; `fieldNow`, at this event's
