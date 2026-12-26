@@ -1,6 +1,7 @@
 // Analytics and team summaries. `api` is an ftcGet(path, params, opts) function from createClient.
 
 import { ApiError, youtubeId } from "./ftc.js";
+import { walkRatings } from "./rating.js";
 
 export { youtubeId };
 
@@ -292,14 +293,52 @@ function eventBase(ev, status) {
     matchesPlayed: 0,
     matches: [],
     upcomingMatches: [],
+    rating: null,
   };
 }
 
-export async function eventSummary(api, season, ev, team, today) {
+/**
+ * walkRatings from the OPR walk state (or a promise of it), or null when there is none or anything throws, so the
+ * rating never changes a route's status or other fields.
+ */
+async function safeRatings(walk, start, alliances, teams) {
+  try {
+    return walkRatings(await walk, start, alliances, teams);
+  } catch {
+    return null;
+  }
+}
+
+/** The rounded sum of the alliance's ratings, or null unless the alliance has teams and every one has a rating. */
+function ratingSum(ratings, teams) {
+  if (!ratings || !teams.length || !teams.every((n) => ratings.has(n))) return null;
+  return round2(teams.reduce((s, n) => s + ratings.get(n), 0));
+}
+
+/**
+ * A team's rating as of `today` (the prior from the walk's events that ended before it), rounded, or null without
+ * a walk state or ended events.
+ */
+export async function seasonRating(walk, team, today = todayUtc()) {
+  const ratings = await safeRatings(walk, today, [], [team]);
+  return ratings ? round2(ratings.get(team)) : null;
+}
+
+/**
+ * One event's entry for the team. `walk` is the season's OPR walk state, or a promise of it, for `rating` and each
+ * upcoming match's ratingRed/ratingBlue; without it they are null.
+ */
+export async function eventSummary(api, season, ev, team, today, walk) {
   const code = ev.code;
   const status = eventStatus(ev, today);
   const out = eventBase(ev, status);
-  if (status === "upcoming") return out;
+  const start = parseDate(ev.dateStart);
+  if (status === "upcoming") {
+    // the prior as of the event's start, from the walk alone
+    const ratings = await safeRatings(walk, start, [], [team]);
+    if (ratings) out.rating = round2(ratings.get(team));
+    return out;
+  }
   const opts = { final: status === "completed" }; // ended events no longer change: long cache TTL
 
   const matches = (await api(`${season}/matches/${code}`, undefined, opts)).matches || [];
@@ -352,7 +391,8 @@ export async function eventSummary(api, season, ev, team, today) {
   out.matches = played.sort((x, y) => (x.level !== "Qual") - (y.level !== "Qual"));
 
   // npOPR (non-penalty OPR) from qualification matches
-  const oprs = computeOpr(npQualAlliances(scored));
+  const alliances = npQualAlliances(scored);
+  const oprs = computeOpr(alliances);
   if (oprs.has(team)) {
     out.opr = round2(oprs.get(team));
     const ordered = [...oprs.values()].sort((x, y) => y - x);
@@ -399,6 +439,7 @@ export async function eventSummary(api, season, ev, team, today) {
   }
 
   // A live event also lists the team's scheduled qual matches that have no score yet
+  const sides = new Map(); // upcoming entry → [red, blue], for its rating sums
   if (status === "live") {
     let schedule = [];
     try {
@@ -429,9 +470,20 @@ export async function eventSummary(api, season, ev, team, today) {
         opponents: other,
         predictedRed: known ? sum(red) : null,
         predictedBlue: known ? sum(blue) : null,
+        ratingRed: null,
+        ratingBlue: null,
       });
+      sides.set(upcoming.at(-1), [red, blue]);
     }
     out.upcomingMatches = upcoming.sort((x, y) => x.matchNumber - y.matchNumber);
+  }
+
+  // Ratings at this event: priors from the walk's events that ended before it started, solved with its qual alliances
+  const ratings = await safeRatings(walk, start, alliances, [team, ...[...sides.values()].flat(2)]);
+  if (ratings) out.rating = round2(ratings.get(team));
+  for (const [entry, [red, blue]] of sides) {
+    const [r, b] = [ratingSum(ratings, red), ratingSum(ratings, blue)];
+    if (r !== null && b !== null) [entry.ratingRed, entry.ratingBlue] = [r, b];
   }
 
   // Watch links: TOA's match videos first, paired by level, series and match number (the highest play wins)
@@ -540,9 +592,9 @@ export async function teamSummary(api, season, team, today = todayUtc()) {
  * One event's entry for the team, in the eventSummary shape. The code is looked up in the team's own
  * event list (the summary's call and cache key), so upstream paths use the server's code and dates.
  */
-export async function teamEvent(api, season, team, code, today = todayUtc()) {
+export async function teamEvent(api, season, team, code, today = todayUtc(), walk = null) {
   const events = (await api(`${season}/events`, { teamNumber: team })).events || [];
   const ev = events.find((e) => String(e.code).toUpperCase() === code.toUpperCase());
   if (!ev) throw new ApiError(404, `Team ${team} is not listed at event ${code} in the ${season} season.`);
-  return eventSummary(api, season, ev, team, today);
+  return eventSummary(api, season, ev, team, today, walk);
 }

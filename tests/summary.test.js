@@ -3,8 +3,10 @@ import { API_BASE, ApiError, createClient } from "../src/ftc.js";
 import {
   RECORDING_GAP_THRESHOLD, STREAM_MAX_RESOLVE, WATCH_LEAD_IN, allianceTeams, computeOpr, divisionName, eventStatus,
   eventSummary, eventVideos, eventYoutubeIds, fimavUrl, isMichigan, isScored, matchInstant, npQualAlliances, parseDate,
-  parseDuration, solveLinear, streamSpans, teamEvent, teamInfo, teamSummary, todayUtc, watchUrl, youtubeId,
+  parseDuration, seasonRating, solveLinear, streamSpans, teamEvent, teamInfo, teamSummary, todayUtc, watchUrl,
+  youtubeId,
 } from "../src/summary.js";
+import { fieldAverage, ratedOpr, teamPrior } from "../src/rating.js";
 import {
   EVENT_FUTURE, EVENT_PAST, FIMAV_CMP_PAGE, FIMAV_WF_PAGE, MATCHES, TODAY, fakeApi, match, matchScore, pageResult,
   scheduled, serveUpstream,
@@ -141,11 +143,11 @@ describe("eventSummary", () => {
     const s = await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY);
     expect(Object.keys(s)).toEqual(["code", "name", "type", "remote", "dateStart", "dateEnd", "venue",
       "city", "stateprov", "country", "videos", "status", "record", "rank", "teamCount", "opr", "autoOpr",
-      "teleopOpr", "oprRank", "matchesPlayed", "matches", "upcomingMatches", "qualRecord"]);
+      "teleopOpr", "oprRank", "matchesPlayed", "matches", "upcomingMatches", "rating", "qualRecord"]);
     expect(s).toMatchObject({ code: "USMIQ1", type: "Qualifier", remote: false, venue: "Gym" });
     const f = await eventSummary(noCalls(), 2026, EVENT_FUTURE, 1, TODAY);
     expect(f).toMatchObject({ type: null, venue: null, city: null, rank: null, teamCount: null,
-      autoOpr: null, teleopOpr: null, oprRank: null, matchesPlayed: 0 });
+      autoOpr: null, teleopOpr: null, oprRank: null, matchesPlayed: 0, rating: null });
     expect(f).not.toHaveProperty("qualRecord");
   });
 
@@ -328,7 +330,8 @@ describe("live event upcoming matches", () => {
     const s = await run();
     expect(s.upcomingMatches.map((m) => m.matchNumber)).toEqual([5, 7]);
     expect(s.upcomingMatches[0]).toEqual({ name: "Match 5", level: "Qual", matchNumber: 5, alliance: "red",
-      partners: [2], opponents: [3, 4], predictedRed: round(sum([2, 1])), predictedBlue: round(sum([3, 4])) });
+      partners: [2], opponents: [3, 4], predictedRed: round(sum([2, 1])), predictedBlue: round(sum([3, 4])), ratingRed: null,
+      ratingBlue: null });
     expect(s.upcomingMatches[1]).toMatchObject({ name: "Qualification 7", alliance: "blue", partners: [2],
       opponents: [3, 4] });
     expect(s.matches).toHaveLength(3); // played matches unchanged
@@ -1194,5 +1197,112 @@ describe("TOA watch links", () => {
     await eventSummary(none, 2026, ev, 1, TODAY);
     expect(upcoming.toaMatches).not.toHaveBeenCalled();
     expect(none.toaMatches).not.toHaveBeenCalled();
+  });
+});
+
+describe("ratings from the OPR walk", () => {
+  // PRE: teams 1-5 at one earlier event, 300 points over 12 alliances; SAME ends on EVENT_PAST's start day
+  const PRE_OPRS = [[1, 20, 3], [2, 15, 3], [3, 10, 3], [4, 5, 3], [5, 25, 2]];
+  const pre = { dateStart: "2026-10-01T00:00:00", dateEnd: "2026-10-01T00:00:00", fetchedAt: 1, final: true,
+    oprs: PRE_OPRS, scoreSum: 300, allianceCount: 12 };
+  const WALK = { version: 3, listLoadedAt: 0, events: {
+    PRE: pre,
+    SAME: { ...pre, dateStart: "2026-10-30T00:00:00", dateEnd: "2026-11-01T00:00:00", oprs: [[1, 99, 9]],
+      scoreSum: 9999, allianceCount: 9 },
+    OLD: { ...pre, oprs: [[1, 99]], scoreSum: undefined, allianceCount: undefined }, // v2-era, not refetched
+  } };
+  const history = (t, fieldThen) => PRE_OPRS.filter(([n]) => n === t)
+    .map(([, opr, matches]) => ({ opr, matches, end: "2026-10-01", fieldThen }));
+  const pooled = [{ end: "2026-10-01", scoreSum: 300, allianceCount: 12 }];
+  const priorAt = (t, start, fieldMean) => teamPrior(history(t, fieldAverage(pooled, "2026-10-01", true)),
+    fieldMean, start, fieldAverage(pooled, start, false));
+
+  it("a completed event: each team's ratedOpr with priors from events that ended before it", async () => {
+    const s = await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY, WALK);
+    const alliances = npQualAlliances(MATCHES.filter(isScored));
+    const fieldMean = (300 + alliances.reduce((x, [, score]) => x + score, 0)) / (12 + alliances.length) / 2;
+    const priors = new Map([1, 2, 3, 4, 5].map((t) => [t, priorAt(t, "2026-11-01", fieldMean)]));
+    expect(s.rating).toBe(round(ratedOpr(alliances, priors, fieldMean).get(1)));
+    expect(typeof s.rating).toBe("number");
+    expect(s.opr).toEqual((await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY)).opr); // nothing else changes
+  });
+
+  it("accepts the walk as a promise", async () => {
+    const a = await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY, WALK);
+    const b = await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY, Promise.resolve(WALK));
+    expect(b).toEqual(a);
+  });
+
+  describe("a live event", () => {
+    const walk = { version: 3, events: { PRE: pre, OLD: WALK.events.OLD } }; // SAME has ended by TODAY: left out here
+    const played = [match([1, 2], [3, 4], 40, 20, { matchNumber: 1 }), match([1, 3], [2, 4], 25, 35, { matchNumber: 2 })];
+    const alliances = npQualAlliances(played);
+    const fieldMean = (300 + 120) / (12 + 4) / 2;
+    const priors = new Map([1, 2, 3, 4, 5].map((t) => [t, priorAt(t, TODAY, fieldMean)]));
+    const rated = ratedOpr(alliances, priors, fieldMean);
+    const schedule = [scheduled(5, [5, 1], [2, 3]), scheduled(6, [5, 9], [2, 3]), scheduled(7, [5, 1], [])];
+
+    it("a team that hasn't played gets its prior, and upcoming matches get rating sums", async () => {
+      const s = await eventSummary(fakeApi({ matches: played, schedule }), 2026, EVENT_LIVE, 5, TODAY, walk);
+      expect(s.matchesPlayed).toBe(0);
+      expect(s.rating).toBe(round(priors.get(5)));
+      const [m5, m6, m7] = s.upcomingMatches;
+      expect(m5).toMatchObject({ matchNumber: 5, ratingRed: round(priors.get(5) + rated.get(1)),
+        ratingBlue: round(rated.get(2) + rated.get(3)) });
+      expect(m5.ratingRed).toBeCloseTo(priors.get(5) + rated.get(1), 2);
+      // team 9 has no history: it rates at the field mean, so it still has a rating
+      expect(m6).toMatchObject({ ratingRed: round(priors.get(5) + fieldMean), ratingBlue: m5.ratingBlue });
+      expect(m7).toMatchObject({ ratingRed: null, ratingBlue: null }); // an empty alliance
+      expect(m5).toMatchObject({ predictedRed: null, predictedBlue: null }); // team 5 has no npOPR here
+    });
+
+    it("rating sums are null without a walk, predictions unchanged", async () => {
+      const api = () => fakeApi({ matches: played, schedule });
+      const s = await eventSummary(api(), 2026, EVENT_LIVE, 1, TODAY);
+      const withWalk = await eventSummary(api(), 2026, EVENT_LIVE, 1, TODAY, walk);
+      expect(s.rating).toBeNull();
+      expect(s.upcomingMatches.map((m) => [m.ratingRed, m.ratingBlue])).toEqual([[null, null], [null, null]]);
+      expect(withWalk.rating).toBe(round(rated.get(1)));
+      const strip = (ms) => ms.map(({ ratingRed, ratingBlue, ...rest }) => rest);
+      expect(strip(withWalk.upcomingMatches)).toEqual(strip(s.upcomingMatches));
+    });
+  });
+
+  it("an upcoming event: the prior as of its start, with only the events call", async () => {
+    const api = fakeApi();
+    const s = await teamEvent(api, 2026, 1, "USMIQ9", TODAY, WALK);
+    const pastOnly = [pooled[0], { end: "2026-11-01", scoreSum: 9999, allianceCount: 9 }];
+    const fieldMean = (300 + 9999) / 21 / 2;
+    const prior = teamPrior([...history(1, fieldAverage(pastOnly, "2026-10-01", true)),
+      { opr: 99, matches: 9, end: "2026-11-01", fieldThen: fieldAverage(pastOnly, "2026-11-01", true) }],
+    fieldMean, "2027-01-10", fieldAverage(pastOnly, "2027-01-10", false));
+    expect(s.rating).toBe(round(prior));
+    expect(api.mock.calls.map(([path]) => path)).toEqual(["2026/events"]);
+  });
+
+  it("is null with no walk, nothing pooled, or a walk that throws while building", async () => {
+    expect((await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY)).rating).toBeNull();
+    expect((await teamEvent(fakeApi(), 2026, 1, "USMIQ1", TODAY)).rating).toBeNull();
+    const empty = { version: 3, events: { OLD: WALK.events.OLD } };
+    expect((await eventSummary(noCalls(), 2026, EVENT_FUTURE, 1, TODAY, empty)).rating).toBeNull();
+    const broken = { version: 3, events: null };
+    const plain = await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY);
+    expect(await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, TODAY, broken)).toEqual(plain);
+    expect((await eventSummary(noCalls(), 2026, EVENT_FUTURE, 1, TODAY, broken)).rating).toBeNull();
+    const undated = { ...EVENT_PAST, dateStart: null, dateEnd: "2026-11-01T00:00:00" };
+    expect((await eventSummary(fakeApi(), 2026, undated, 1, TODAY, WALK)).rating).toBeNull();
+  });
+
+  it("seasonRating: the prior as of today from ended events, or null", async () => {
+    const pastOnly = [pooled[0], { end: "2026-11-01", scoreSum: 9999, allianceCount: 9 }];
+    const fieldMean = (300 + 9999) / 21 / 2;
+    const expected = teamPrior([...history(5, fieldAverage(pastOnly, "2026-10-01", true))], fieldMean, TODAY,
+      fieldAverage(pastOnly, TODAY, false));
+    expect(await seasonRating(WALK, 5, TODAY)).toBe(round(expected));
+    expect(await seasonRating(WALK, 42, TODAY)).toBe(round(fieldMean)); // no history: the field mean
+    expect(await seasonRating(null, 5, TODAY)).toBeNull();
+    expect(await seasonRating(WALK, 5, "2026-10-01")).toBeNull(); // nothing ended yet
+    expect(await seasonRating({ version: 3, events: null }, 5, TODAY)).toBeNull();
+    expect(await seasonRating(WALK, 5)).toBe(await seasonRating(WALK, 5, todayUtc()));
   });
 });

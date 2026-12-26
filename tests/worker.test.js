@@ -6,7 +6,8 @@ import {
   EVENT_PAST, FIMAV_WF_PAGE, FakeKV, MATCHES, fakeApi, pagedTeams, scheduled, serveUpstream, team,
 } from "./fixtures.js";
 import { OPR_EVENTS_PER_RUN, OPR_WALK_VERSION } from "../src/opr.js";
-import { eventSummary } from "../src/summary.js";
+import { eventSummary, seasonRating } from "../src/summary.js";
+import { FakeCache } from "./setup.js";
 import { TOA_MAP_REFRESH } from "../src/toa.js";
 
 const ENV = { FTC_API_USERNAME: "user", FTC_API_TOKEN: "key", FTC_SEASON: "2026", CACHE_TTL: "120" };
@@ -263,7 +264,7 @@ describe("handler", () => {
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${API_BASE}/2026/teams?teamNumber=1`,
       `${API_BASE}/2026/events?teamNumber=1`]);
     const s = JSON.parse(body);
-    expect(Object.keys(s).sort()).toEqual(["events", "oprRank", "season", "team"]);
+    expect(Object.keys(s).sort()).toEqual(["events", "oprRank", "rating", "season", "team"]);
     expect(s).not.toHaveProperty("stats");
     expect(s.events.map((e) => [e.code, e.status])).toEqual([["USMIQ1", "completed"], ["USMIQ9", "upcoming"]]);
     for (const e of s.events) {
@@ -855,6 +856,110 @@ describe("season OPR rank", () => {
       ["toa-map", "off", null]]);
     expect(lines[1]).toMatchObject({ season: null, events: 0 });
     expect(JSON.stringify(lines)).not.toContain("kv down");
+  });
+});
+
+describe("alliance-scout rating", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const EVENT_LIVE = { ...EVENT_PAST, code: "USMILIVE", dateStart: `${today}T00:00:00`, dateEnd: `${today}T00:00:00` };
+  const WALK = { version: OPR_WALK_VERSION, listLoadedAt: 0, events: {
+    PRE: { dateStart: "2026-09-01T00:00:00", dateEnd: "2026-09-01T00:00:00", fetchedAt: 1, final: true,
+      oprs: [[1, 20, 3], [2, 15, 3], [3, 10, 3], [4, 5, 3], [5, 25, 2]], scoreSum: 300, allianceCount: 12 },
+  } };
+  const walkKv = (walk = WALK) => new FakeKV({ "opr:2026:walk": JSON.stringify(walk) });
+  const throwing = () => ({ get: vi.fn(async () => { throw new Error("kv down"); }) });
+
+  it("the summary has a top-level rating from the season's v3 walk, reading the rank and the walk once each", async () => {
+    serveUpstream(fakeApi());
+    const kv = walkKv();
+    const { status, body } = await get("/api/team/1/summary", env({ TEAM_LIST: kv }));
+    expect(status).toBe(200);
+    const s = JSON.parse(body);
+    expect(typeof s.rating).toBe("number");
+    expect(s.rating).toBe(await seasonRating(WALK, 1, today));
+    expect(s.oprRank).toBeNull();
+    expect(kv.reads.sort()).toEqual(["opr:2026", "opr:2026:walk"]);
+    expect(kv.writes).toEqual([]);
+  });
+
+  it("the summary is 200 with rating null for no binding, a throwing get, no walk key or a v2 walk", async () => {
+    serveUpstream(fakeApi());
+    const { body: plain } = await get("/api/team/1/summary", env({ TEAM_LIST: walkKv() }));
+    const strip = ({ rating, ...rest }) => rest;
+    for (const kv of [undefined, throwing(), new FakeKV(), walkKv({ ...WALK, version: 2 })]) {
+      const { status, body } = await get("/api/team/1/summary", env({ TEAM_LIST: kv }));
+      expect(status).toBe(200);
+      expect(JSON.parse(body).rating).toBeNull();
+      expect(strip(JSON.parse(body))).toEqual(strip(JSON.parse(plain)));
+    }
+  });
+
+  it("the event route has rating for a completed event, from one walk read", async () => {
+    serveUpstream(fakeApi());
+    const kv = walkKv();
+    const { status, body } = await get("/api/team/1/event/USMIQ1", env({ TEAM_LIST: kv }));
+    expect(status).toBe(200);
+    const expected = await eventSummary(fakeApi(), 2026, EVENT_PAST, 1, today, WALK);
+    expect(typeof expected.rating).toBe("number");
+    expect(JSON.parse(body)).toEqual(expected);
+    expect(kv.reads).toEqual(["opr:2026:walk"]);
+    expect(kv.writes).toEqual([]);
+  });
+
+  it("the event route's live upcoming matches have ratingRed and ratingBlue", async () => {
+    const opts = { events: [EVENT_LIVE], schedule: [scheduled(9, [1, 5], [2, 3])] };
+    serveUpstream(fakeApi(opts));
+    const { status, body } = await get("/api/team/1/event/USMILIVE", env({ TEAM_LIST: walkKv() }));
+    expect(status).toBe(200);
+    const [m] = JSON.parse(body).upcomingMatches;
+    const expected = await eventSummary(fakeApi(opts), 2026, EVENT_LIVE, 1, today, WALK);
+    expect(m.ratingRed).toBe(expected.upcomingMatches[0].ratingRed);
+    expect(typeof m.ratingRed).toBe("number");
+    expect(typeof m.ratingBlue).toBe("number");
+  });
+
+  it("the event route is 200 with null ratings for each walk failure and a throw while building", async () => {
+    const opts = { events: [EVENT_LIVE], schedule: [scheduled(9, [1, 5], [2, 3])] };
+    serveUpstream(fakeApi(opts));
+    const expected = await eventSummary(fakeApi(opts), 2026, EVENT_LIVE, 1, today);
+    const kvs = [undefined, throwing(), new FakeKV(), walkKv({ ...WALK, version: 2 }),
+      walkKv({ ...WALK, events: { PRE: { ...WALK.events.PRE, oprs: null } } })];
+    for (const kv of kvs) {
+      const { status, body } = await get("/api/team/1/event/USMILIVE", env({ TEAM_LIST: kv }));
+      expect(status).toBe(200);
+      const r = JSON.parse(body);
+      expect(r).toEqual(expected);
+      expect([r.rating, r.upcomingMatches[0].ratingRed, r.upcomingMatches[0].ratingBlue]).toEqual([null, null, null]);
+    }
+  });
+
+  it("an upcoming event's rating makes only the events call", async () => {
+    const fetch = serveUpstream(fakeApi());
+    const { status, body } = await get("/api/team/1/event/USMIQ9", env({ TEAM_LIST: walkKv() }));
+    expect(status).toBe(200);
+    expect(typeof JSON.parse(body).rating).toBe("number");
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${API_BASE}/2026/events?teamNumber=1`]);
+  });
+
+  it("both routes make the same FTC calls and subrequests with and without a walk key", async () => {
+    const opts = { events: [EVENT_LIVE, EVENT_PAST], schedule: [scheduled(9, [1, 5], [2, 3])] };
+    const run = async (path, kv) => {
+      vi.stubGlobal("caches", { default: new FakeCache() });
+      const fetch = serveUpstream(fakeApi(opts));
+      const match = vi.spyOn(caches.default, "match");
+      const put = vi.spyOn(caches.default, "put");
+      logLines();
+      const { status } = await get(path, env({ TEAM_LIST: kv }));
+      const [line] = logLines();
+      return { status, ftc: line.ftc.map(({ ms, ...c }) => c),
+        counts: [fetch.mock.calls.length, match.mock.calls.length, put.mock.calls.length] };
+    };
+    for (const path of ["/api/team/1/summary", "/api/team/1/event/USMILIVE", "/api/team/1/event/USMIQ1"]) {
+      const without = await run(path, new FakeKV());
+      const withWalk = await run(path, walkKv());
+      expect(withWalk).toEqual(without);
+      expect(without.ftc.length).toBeGreaterThan(0);
+    }
   });
 });
 
