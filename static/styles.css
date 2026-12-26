@@ -258,6 +258,9 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .prediction-bar .seg.red { background: var(--red); }
 .prediction-bar .seg.blue { background: var(--blue); }
 .prediction-verdict { margin-top: 8px; font-size: 18px; font-weight: 700; }
+.prediction + .prediction { margin-top: 12px; }
+.prediction-title { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin: 0 0 6px; }
+.score-line { display: block; }
 
 .spinner {
   width: 32px; height: 32px; margin: 0 auto 12px; border-radius: 50%;
