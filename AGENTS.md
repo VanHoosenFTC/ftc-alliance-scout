@@ -341,18 +341,32 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   model and its backtest, not used by the Worker (nothing in `index.js` imports them).
   `rating.js` is pure: the rating is npOPR solved by least squares with a ridge pull
   toward each team's prior, `(AᵀA + PRIOR_WEIGHT·I) r = Aᵀb + PRIOR_WEIGHT·prior`
-  (`ratedOpr`, through `solveLinear`), where the prior (`teamPrior`) is the team's
-  npOPRs at earlier events weighted by qual matches and `RECENCY_DECAY` per event back,
-  shrunk toward the field mean by `PRIOR_SHRINK` matches; a team with no history or
-  no match yet sits at its prior, so every team has a rating from its first match. The
-  constants are fixed in code. `backtest.js` is pure: `backtest(events)` replays
+  (`ratedOpr`, through `solveLinear`), where the prior (`teamPrior(history, fieldMean,
+  start, fieldNow)`) is the team's npOPRs at earlier events, each weighted by its qual
+  matches times `0.5^(days / PRIOR_HALF_LIFE_DAYS)` (a 56-day half-life; `days` is the
+  whole UTC days from that event's end to this event's start, at least 0) and scaled by
+  a season-drift factor, `fieldNow / fieldThen` clamped to `DRIFT_MIN`–`DRIFT_MAX`
+  (0.67–1.5; 1 when either is `null` or not positive), then shrunk toward the field mean
+  by `PRIOR_SHRINK` matches; a team with no history or no match yet sits at its prior,
+  so every team has a rating from its first match. A field average at a date
+  (`fieldAverage` in `backtest.js`) is the mean alliance non-penalty score over
+  `ALLIANCE_SIZE`, over the qual alliances of pooled events ending in the
+  `FIELD_WINDOW_DAYS` (28) days up to it (`fieldThen`, at an earlier event's end, counts
+  events ending on that date, the event itself included; `fieldNow`, at this event's
+  start, only those ending before it); with fewer than `FIELD_MIN_ALLIANCES` (200) in
+  the window it is the season-to-date mean of the pooled events ending by then, and
+  `null` with none. The constants are fixed in code. `backtest.js` is pure: `backtest(events)` replays
   completed events in `dateStart`, `dateEnd`, `code` order and each event's scored
   two-alliance qual matches in `matchNumber` order, and predicts each match with three
   models: `atEvent` (npOPR over this event's earlier matches), `lastEvent` (each team's
   npOPR at its most recent earlier event) and `rating` (the model above, with the field
-  mean over every earlier alliance). No leakage: a prediction uses only events that
-  ended strictly before this event's start date and this event's matches with a lower
-  `matchNumber`, never its own result, later matches or overlapping events. It returns
+  mean over every earlier alliance). No leakage: a prediction (its history, field
+  averages and drift included) uses only events that ended strictly before this event's
+  start date and this event's matches with a lower `matchNumber`, never its own result,
+  later matches or overlapping events. On 2025 (`npm run backtest -- --season 2025`,
+  1,853 events, 18,524 common matches) the common set gives `rating` 79.04% winner
+  accuracy and a 22.13 score MAE, against 74.23% and 29.24 for `atEvent` and 74.17% and
+  28.42 for `lastEvent`. It returns
   each model's `predicted`, `skipped`, `winnerMatches`, `winnerAccuracy` (actual ties
   left out, a predicted tie wrong), `scoreMae` and `marginMae` on non-penalty scores,
   the same over the `common` matches all three predicted, and every match's
