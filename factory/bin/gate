@@ -10,10 +10,24 @@ The gate runs the main checkout's factory/checks.sh inside the job's worktree,
 so a branch can't change the checks it is judged by. It also fails when the
 branch modifies or deletes a file matching config.json `protected_paths`
 (fnmatch patterns, where `*` also matches `/`). Adding new files is fine.
+
+Every run also computes two flags, written as the `FLAGS:` header line and the
+`## Flags` section of checks.md. Flags never change the verdict or exit code;
+factory/bin/job acts on them:
+  security       an added or removed line in src/index.js matches one of
+                 SECURITY_RULES (regex literals, `.test(`, 400, safeEqual,
+                 season, searchParams, EVENT_CODE, decodeURIComponent, ROUTES),
+                 or the branch deletes or renames src/index.js. `job advance
+                 <id> review` then adds the security reviewer.
+  dependencies   an entry in package.json `dependencies` or `devDependencies`
+                 was added, removed or changed between the merge base and HEAD,
+                 or package.json isn't valid JSON. `job merge` then sends the job
+                 to needs-human instead of merging.
 """
 
 import fnmatch
 import json
+import re
 import subprocess
 import sys
 import time
@@ -24,6 +38,22 @@ FACTORY = REPO / "factory"
 CONFIG = json.loads((FACTORY / "config.json").read_text())
 CHECKS = FACTORY / "checks.sh"
 TAIL = 80
+SECURITY_FILE = "src/index.js"
+# (rule, pattern) pairs, checked in order against each changed line of SECURITY_FILE.
+# They err towards flagging: a false alarm costs one extra review.
+SECURITY_RULES = [
+    ("regex literal", re.compile(r"(?:^|[=(,:\[!&|?;{}]|\breturn)\s*/(?![/*])|/\^|\$/")),
+    (".test(", re.compile(r"\.test\(")),
+    ("400", re.compile(r"\b400\b")),
+    ("safeEqual", re.compile(r"safeEqual")),
+    ("season", re.compile(r"season", re.I)),
+    ("searchParams", re.compile(r"searchParams")),
+    ("EVENT_CODE", re.compile(r"EVENT_CODE")),
+    ("decodeURIComponent", re.compile(r"decodeURIComponent")),
+    ("ROUTES", re.compile(r"ROUTES")),
+]
+DEPENDENCY_SECTIONS = ("dependencies", "devDependencies")
+MAX_FLAG_LINES = 20
 
 
 def die(msg):
@@ -52,6 +82,129 @@ def protected_changes(worktree):
     return hits
 
 
+def git_maybe(worktree, *args):
+    """stdout of a git command, or None when it fails (a missing file, say)."""
+    res = subprocess.run(["git", *args], cwd=worktree, capture_output=True, text=True)
+    return res.stdout if res.returncode == 0 else None
+
+
+def security_hits(diff_text):
+    """(line, rule) for each added or removed line of a unified diff that matches SECURITY_RULES."""
+    hits = []
+    in_hunk = False  # the ---/+++ file headers come before a file's first @@
+    for line in diff_text.splitlines():
+        if line.startswith("diff "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        if line[:1] not in ("+", "-") or (not in_hunk and line.startswith(("+++", "---"))):
+            continue
+        for rule, pattern in SECURITY_RULES:
+            if pattern.search(line[1:]):
+                hits.append((line, rule))
+                break
+    return hits
+
+
+def security_changes(worktree):
+    """security_hits for the branch's diff of SECURITY_FILE, plus a hit when it is deleted or renamed."""
+    base = f"origin/{CONFIG['base_branch']}...HEAD"
+    hits = []
+    for line in git(worktree, "diff", "--name-status", base, "--", SECURITY_FILE).splitlines():
+        status = line.split("\t", 1)[0]
+        if status[:1] in ("D", "R"):
+            hits.append((f"{status} {SECURITY_FILE}", "deleted or renamed"))
+    return hits + security_hits(git(worktree, "diff", "-U0", base, "--", SECURITY_FILE))
+
+
+def _show(value):
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def dependency_changes(old_pkg_text, new_pkg_text, old_rev="the merge base", new_rev="HEAD"):
+    """One line per added, removed or changed entry in package.json's dependency sections.
+
+    Either text may be None (no package.json there), which counts as no dependencies.
+    """
+    parsed = []
+    for text, rev in ((old_pkg_text, old_rev), (new_pkg_text, new_rev)):
+        try:
+            data = json.loads(text) if text is not None else {}
+        except json.JSONDecodeError:
+            data = None
+        if not isinstance(data, dict):
+            return [f"package.json is not valid JSON at {rev}"]
+        parsed.append(data)
+    changes = []
+    for section in DEPENDENCY_SECTIONS:
+        old, new = (d[section] if isinstance(d.get(section), dict) else {} for d in parsed)
+        for name in sorted(old.keys() | new.keys()):
+            if name not in old:
+                changes.append(f"{section} {name}: added {_show(new[name])}")
+            elif name not in new:
+                changes.append(f"{section} {name}: removed (was {_show(old[name])})")
+            elif old[name] != new[name]:
+                changes.append(f"{section} {name}: {_show(old[name])} → {_show(new[name])}")
+    return changes
+
+
+def package_changes(worktree):
+    """dependency_changes between package.json at the merge base with the base branch and at HEAD."""
+    base = git(worktree, "merge-base", f"origin/{CONFIG['base_branch']}", "HEAD").strip()
+    return dependency_changes(git_maybe(worktree, "show", f"{base}:package.json"),
+                              git_maybe(worktree, "show", "HEAD:package.json"),
+                              old_rev=base, new_rev="HEAD")
+
+
+def plural(n, one, many):
+    return f"{n} {one if n == 1 else many}"
+
+
+def flag_names(security, dependencies):
+    return [name for name, hits in (("security", security), ("dependencies", dependencies)) if hits]
+
+
+def code_span(text):
+    return f"`` {text} ``" if "`" in text else f"`{text}`"
+
+
+def flags_section(security, dependencies):
+    """Body of checks.md's ## Flags section."""
+    if not security and not dependencies:
+        return "None."
+    parts = []
+    if security:
+        lines = [f"- {code_span(line.strip()[:120])} ({rule})" for line, rule in security[:MAX_FLAG_LINES]]
+        if len(security) > MAX_FLAG_LINES:
+            lines.append(f"- ... and {len(security) - MAX_FLAG_LINES} more")
+        parts.append(f"### security\nInput-validation lines changed in {SECURITY_FILE}:\n\n" + "\n".join(lines))
+    if dependencies:
+        parts.append("### dependencies\npackage.json dependency entries changed:\n\n"
+                     + "\n".join(f"- {c}" for c in dependencies))
+    return "\n\n".join(parts)
+
+
+def flags_summary(security, dependencies):
+    parts = []
+    if security:
+        parts.append(f"security ({plural(len(security), 'line', 'lines')} in {SECURITY_FILE})")
+    if dependencies:
+        parts.append(f"dependencies ({plural(len(dependencies), 'entry', 'entries')})")
+    return "Flags: " + (", ".join(parts) if parts else "none")
+
+
+def checks_md(verdict, commit, flags, summary, protected, flag_body, code, seconds, name, tail):
+    """The text of checks.md or merge-checks.md. GATE: must stay the first line (the dashboard reads it)."""
+    return (
+        f"GATE: {verdict}\nCOMMIT: {commit}\nFLAGS: {', '.join(flags) or 'none'}\n\n"
+        "## Summary\n" + "\n".join(f"- {s}" for s in summary) + "\n\n"
+        "## Protected paths\n"
+        + ("\n".join(f"- {p}" for p in protected) if protected else "None changed.")
+        + f"\n\n## Flags\n{flag_body}"
+        + f"\n\n## checks.sh\nExit {code} in {seconds}s. Last {TAIL} lines of {name}.log:\n\n```\n{tail}\n```\n"
+    )
+
+
 def run_checks(worktree):
     start = time.monotonic()
     res = subprocess.run(["bash", str(CHECKS)], cwd=worktree, capture_output=True, text=True)
@@ -66,7 +219,10 @@ def gate(job_id, merge):
     round_dir = FACTORY / "jobs" / job_id / f"round-{job['round']}"
     commit = git(worktree, "rev-parse", "HEAD").strip()
     protected = protected_changes(worktree)
+    security, dependencies = security_changes(worktree), package_changes(worktree)
+    flags = flag_names(security, dependencies)
     code, log, seconds = run_checks(worktree)
+    # The flags are information for factory/bin/job; they never decide the verdict.
     verdict = "PASS" if code == 0 and not protected else "FAIL"
     name = "merge-checks" if merge else "checks"
     (round_dir / f"{name}.log").write_text(log)
@@ -74,17 +230,15 @@ def gate(job_id, merge):
     summary = [
         f"checks.sh {'passed' if code == 0 else f'failed with exit {code}'} in {seconds}s",
         f"Protected paths: {'changed: ' + ', '.join(protected) if protected else 'none changed'}",
+        flags_summary(security, dependencies),
         f"Commit {commit[:7]}" + (", synced with the latest main before merging" if merge else ""),
     ]
-    (round_dir / f"{name}.md").write_text(
-        f"GATE: {verdict}\nCOMMIT: {commit}\n\n"
-        "## Summary\n" + "\n".join(f"- {s}" for s in summary) + "\n\n"
-        "## Protected paths\n"
-        + ("\n".join(f"- {p}" for p in protected) if protected else "None changed.")
-        + f"\n\n## checks.sh\nExit {code} in {seconds}s. Last {TAIL} lines of {name}.log:\n\n```\n{tail}\n```\n"
-    )
+    (round_dir / f"{name}.md").write_text(checks_md(
+        verdict, commit, flags, summary, protected, flags_section(security, dependencies),
+        code, seconds, name, tail))
     print(f"GATE: {verdict} ({job_id} round {job['round']}, checks.sh exit {code} in {seconds}s"
-          + (f", protected paths changed: {', '.join(protected)}" if protected else "") + ")")
+          + (f", protected paths changed: {', '.join(protected)}" if protected else "")
+          + (f", flags: {', '.join(flags)}" if flags else "") + ")")
     sys.exit(0 if verdict == "PASS" else 1)
 
 

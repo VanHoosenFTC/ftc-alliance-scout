@@ -11,6 +11,7 @@ Usage:
   job create <issue>             new job for an open `factory` issue; prints the job id
   job advance <job> <stage>      move a job to <stage>, or refuse
   job merge <job>                APPROVE → sync with the base branch, gate, merge the PR
+                                 (needs-human instead when the gate flagged dependencies)
   job feedback <job>             needs-human → build, with your feedback (stdin) as feedback-<k>.md
   job reject <job>               needs-info or needs-human → rejected, with your reason (stdin) as rejection.md
   job agents <job> <json>        record the routed agent set (called by factory/bin/route)
@@ -211,6 +212,37 @@ def section(path, heading):
     """Body of a `## heading` section, or None."""
     m = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", path.read_text(), re.M | re.S)
     return m.group(1).strip() if m else None
+
+
+def checks_flags(path):
+    """The flags in a checks file's FLAGS header (factory/bin/gate), or [] for none."""
+    if not path.exists():
+        return []
+    value = header(path).get("FLAGS", "")
+    return [f.strip() for f in value.split(",") if f.strip() and f.strip() != "none"]
+
+
+def flag_entries(path, flag):
+    """The `- ` lines under `### <flag>` in a checks file's ## Flags section."""
+    body = section(path, "Flags") or ""
+    m = re.search(rf"^### {re.escape(flag)}\n(.*?)(?=^### |\Z)", body, re.M | re.S)
+    return [line[2:] for line in (m.group(1) if m else "").splitlines() if line.startswith("- ")]
+
+
+def dependencies_why(path):
+    """decision.md's Why for a job whose checks file has the dependencies flag."""
+    entries = "\n".join(f"- {e}" for e in flag_entries(path, "dependencies"))
+    return ("The branch changes package.json dependencies, so a human must review and merge "
+            f"the PR. Changed entries (from {path.parent.name}/{path.name}):\n\n{entries}")
+
+
+def add_security_reviewer(job):
+    """Add config.json's security reviewers when the gate flagged validation changes."""
+    wanted = CONFIG["surface_reviewers"]["security"]
+    if any(r in job["agents"]["reviewers"] for r in wanted):
+        return
+    job["agents"]["reviewers"].update(wanted)
+    note(f"added the {', '.join(wanted)} reviewer because of the gate's security flag")
 
 
 def round_dir(job, n=None):
@@ -493,6 +525,8 @@ def advance(job, stage):
                 "checks.md was written for another commit; run the gate again")
         if stage == "review":
             require(h.get("GATE") == "PASS", "the gate didn't pass")
+            if "security" in checks_flags(checks):
+                add_security_reviewer(job)
             job["reviews"] = {r: "pending" for r in reviewers(job)}
         else:
             require(h.get("GATE") == "FAIL", "the gate passed")
@@ -525,6 +559,10 @@ def advance(job, stage):
         want = "APPROVE" if stage == "merging" else "ESCALATE"
         line = first_line(d / "decision.md")
         require(line == want, f"decision.md starts with {line!r}, not {want}")
+        if stage == "merging":
+            require("dependencies" not in checks_flags(round_dir(job) / "checks.md"),
+                    "package.json dependencies changed (the gate's dependencies flag): "
+                    "a human must merge the PR")
 
     elif old == "needs-human":
         feedback = sorted(d.glob("feedback-*.md"))
@@ -642,6 +680,13 @@ def cmd_queue():
 def cmd_merge(job):
     sync(job)
     if job["stage"] == "approve":
+        checks = round_dir(job) / "checks.md"
+        if "dependencies" in checks_flags(checks):
+            why = dependencies_why(checks)
+            escalate(job, why)
+            save(advance(job, "needs-human"))
+            print(f"{job['id']}: needs-human: {why.splitlines()[0]}")
+            return
         save(advance(job, "merging"))
     if job["stage"] != "merging":
         die(f"{job['id']} is in {job['stage']}, not approve or merging")
@@ -664,6 +709,9 @@ def cmd_merge(job):
     if gate.returncode != 0:
         return fail(f"The gate failed after syncing with {BASE}. "
                     f"See round-{job['round']}/merge-checks.md.\n\n{gate.stdout.strip()}")
+    merge_checks = round_dir(job) / "merge-checks.md"
+    if "dependencies" in checks_flags(merge_checks):
+        return fail(dependencies_why(merge_checks))
     try:
         git(job, "push", "origin", job["branch"])
         if gh_json("pr", "view", str(job["pr"]), "--json", "isDraft")["isDraft"]:
