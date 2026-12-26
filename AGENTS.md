@@ -337,8 +337,46 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   holds a one-time copy of production's `teams:<season>` because crons don't run in
   Previews (so Previews have no `opr:<season>` and `oprRank` is `null` there). Preview FTC secrets live in the Preview base config. Never point
   `previews` at production resources.
+- `src/rating.js`, `src/backtest.js` and `src/backtest-cli.js`: a per-team rating
+  model and its backtest, not used by the Worker (nothing in `index.js` imports them).
+  `rating.js` is pure: the rating is npOPR solved by least squares with a ridge pull
+  toward each team's prior, `(AᵀA + PRIOR_WEIGHT·I) r = Aᵀb + PRIOR_WEIGHT·prior`
+  (`ratedOpr`, through `solveLinear`), where the prior (`teamPrior`) is the team's
+  npOPRs at earlier events weighted by qual matches and `RECENCY_DECAY` per event back,
+  shrunk toward the field mean by `PRIOR_SHRINK` matches; a team with no history or
+  no match yet sits at its prior, so every team has a rating from its first match. The
+  constants are fixed in code. `backtest.js` is pure: `backtest(events)` replays
+  completed events in `dateStart`, `dateEnd`, `code` order and each event's scored
+  two-alliance qual matches in `matchNumber` order, and predicts each match with three
+  models: `atEvent` (npOPR over this event's earlier matches), `lastEvent` (each team's
+  npOPR at its most recent earlier event) and `rating` (the model above, with the field
+  mean over every earlier alliance). No leakage: a prediction uses only events that
+  ended strictly before this event's start date and this event's matches with a lower
+  `matchNumber`, never its own result, later matches or overlapping events. It returns
+  each model's `predicted`, `skipped`, `winnerMatches`, `winnerAccuracy` (actual ties
+  left out, a predicted tie wrong), `scoreMae` and `marginMae` on non-penalty scores,
+  the same over the `common` matches all three predicted, and every match's
+  `predictions`; `formatTable` prints them. `backtest-cli.js` holds everything the
+  script does besides wiring, with `fetch` and `fs` injected so it is tested like the
+  rest of `src/`: `.dev.vars` parsing, the arguments, sequential FTC fetches with Basic
+  auth (credentials read only when a fetch is needed, and never printed or written),
+  and the response cache.
+- `scripts/backtest.mjs`: `npm run backtest -- --season <year> [--max-events <n>]`, a
+  thin local entry point into `runBacktest` in `src/backtest-cli.js`. `--season`
+  defaults to `FTC_SEASON` in `.dev.vars`, else 2026, and must be in
+  `SUPPORTED_SEASONS`; `--max-events` keeps the earliest `n` completed events. It loads
+  `{season}/events`, keeps the completed, non-remote events and fetches
+  `{season}/matches/{code}` for each, one at a time, with the `.dev.vars` credentials.
+  Each raw response is cached in the gitignored `.backtest-cache/<season>/`
+  (`events.json`, `matches-<CODE>.json`, the code URI-encoded in the file name and the
+  request path) and read from there on later runs, so a rerun
+  with a full cache makes no requests and needs no credentials; delete the folder to
+  refetch. A failed request prints only its path and status and exits 1. It prints one
+  line per fetched event, the counts and the table. It is not part of `checks.sh` and
+  tests never run it.
 - `package.json`: dev tools only (`wrangler`, `vitest`, `@vitest/coverage-v8`,
-  `jsdom`), with `package-lock.json` committed.
+  `jsdom`), with `package-lock.json` committed. Its scripts are `test`, `test:static`,
+  `dev` and `backtest` (`node scripts/backtest.mjs`).
 - `static/`: the front end in plain HTML, CSS and JavaScript, with no build step.
   `app.js` is an ES module (`<script type="module" src="/app.js">`, the last element
   in `index.html`'s `<body>`) and holds the views and `attachTeamPicker(input,

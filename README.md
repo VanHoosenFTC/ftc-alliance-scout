@@ -100,6 +100,24 @@ This runs `npm ci` and Vitest with coverage over `src/`. It fails if line or bra
 coverage drops below 90%. Tests mock the FTC API and never call it. The front end in
 `static/` has no tests.
 
+### Backtest the rating model
+
+`src/rating.js` rates each team by npOPR pulled toward a prior from its earlier events,
+and `src/backtest.js` replays a season's completed events in date order, predicting
+every qual match from earlier data only. It compares the rating with two npOPR
+baselines: npOPR from this event's earlier matches, and each team's npOPR at its
+last event. With FTC credentials in `.dev.vars`:
+
+```bash
+npm run backtest -- --season 2025 --max-events 50
+```
+
+prints one line per fetched event, then a table of each model's predicted and skipped
+matches, winner accuracy, score MAE and margin MAE, on its own matches and on the
+matches all three predicted. Responses are cached in `.backtest-cache/` (gitignored),
+so a rerun makes no API calls; delete the season's folder to refetch. The app doesn't
+use the model yet.
+
 ## Contributing
 
 To make a change by hand:

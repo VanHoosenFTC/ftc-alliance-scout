@@ -5,7 +5,8 @@
   "scripts": {
     "test": "vitest run",
     "test:static": "vitest run --coverage --coverage.include='static/**/*.js' --coverage.thresholds.lines=90 --coverage.thresholds.branches=90 --coverage.thresholds.perFile",
-    "dev": "wrangler dev"
+    "dev": "wrangler dev",
+    "backtest": "node scripts/backtest.mjs"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^5.1.2",
