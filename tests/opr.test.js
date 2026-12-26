@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, config } from "../src/ftc.js";
 import {
   OPR_EVENTS_PER_RUN, OPR_EVENT_LIST_REFRESH, OPR_FINAL_GRACE_DAYS, OPR_GRACE_REFRESH, OPR_LIVE_REFRESH,
-  OPR_WALK_VERSION, dueEvents, eventOprs, isComplete, isFinal, oprKey, oprWalkKey, oprHistory, refreshOprRanks,
-  seasonOprRank,
+  OPR_WALK_VERSION, dueEvents, eventOprs, eventWalkData, isComplete, isFinal, oprKey, oprWalkKey, oprHistory,
+  refreshOprRanks, seasonOprRank, seasonWalk,
 } from "../src/opr.js";
+import { walkPriors } from "../src/rating.js";
 import { FakeKV, TODAY, match } from "./fixtures.js";
 
 const NOW = Date.UTC(2026, 11, 18, 12); // 2026-12-18T12:00:00Z, on TODAY
@@ -82,6 +83,22 @@ describe("eventOprs", () => {
   });
 });
 
+describe("eventWalkData", () => {
+  it("adds each team's qual match count and the non-penalty alliance score totals", () => {
+    const matches = [
+      match([1, 2], [3, 4], 10 + 4, 20, { fouls: [0, 4] }), // blue's fouls gave red 4
+      match([1, 3], [2, 5], 30, 6),
+      match([1, 2], [3, 4], 90, 90, { level: "PLAYOFF" }),
+    ];
+    const data = eventWalkData(matches);
+    expect(data.scoreSum).toBe(66);
+    expect(data.allianceCount).toBe(4);
+    expect(data.oprs.map(([t, , n]) => [t, n])).toEqual([[1, 2], [2, 2], [3, 2], [4, 1], [5, 1]]);
+    expect(data.oprs).toEqual(eventOprs(matches));
+    expect(eventWalkData([])).toEqual({ oprs: [], scoreSum: 0, allianceCount: 0 });
+  });
+});
+
 describe("refreshOprRanks", () => {
   // two more completed events than a run fetches, out of date order, plus one upcoming
   const past = Array.from({ length: OPR_EVENTS_PER_RUN + 2 }, (_, i) => ev(`P${String(i).padStart(2, "0")}`,
@@ -106,8 +123,11 @@ describe("refreshOprRanks", () => {
     expect(walk.listLoadedAt).toBe(NOW);
     expect(Object.keys(walk.events).sort()).toEqual([...byDate, "FUT"].sort());
     expect(walk.events.P00).toEqual({ dateStart: "2026-10-01T00:00:00", dateEnd: "2026-10-01T00:00:00",
-      fetchedAt: NOW, final: true, oprs: eventOprs(games(1)) });
+      fetchedAt: NOW, final: true, oprs: eventOprs(games(1)), scoreSum: 105, allianceCount: 6 });
+    // each entry is [team, npOpr, qualMatches]: every team plays all three quals
+    expect(walk.events.P00.oprs.map(([t, , n]) => [t, n])).toEqual([[1, 3], [2, 3], [3, 3], [4, 3]]);
     expect(walk.events[left2]).toMatchObject({ fetchedAt: null, final: false, oprs: [] });
+    expect(walk.events[left2]).not.toHaveProperty("allianceCount");
   });
 
   it("resumes on the next run, skipping upcoming events, then has nothing to do", async () => {
@@ -195,7 +215,7 @@ describe("refreshOprRanks", () => {
 
   it("refreshes the event list after OPR_EVENT_LIST_REFRESH, merging codes", async () => {
     const kept = { dateStart: "2026-10-01T00:00:00", dateEnd: "2026-10-01T00:00:00", fetchedAt: 5, final: true,
-      oprs: [[7, 50]] };
+      oprs: [[7, 50, 4]], scoreSum: 400, allianceCount: 8 };
     const gone = { ...kept, oprs: [[8, 90]] };
     const kv = new FakeKV({ [oprWalkKey(2026)]: JSON.stringify({ version: OPR_WALK_VERSION, listLoadedAt: NOW, events: {
       A: kept, B: gone, F: { dateStart: "2027-01-10", dateEnd: "2027-01-10", fetchedAt: null, final: false, oprs: [] },
@@ -213,6 +233,8 @@ describe("refreshOprRanks", () => {
     const walk = await walkOf(kv);
     expect(Object.keys(walk.events).sort()).toEqual(["A", "D", "F"]);
     expect(walk.events.A).toEqual({ ...kept, dateStart: "2026-10-02T00:00:00", dateEnd: "2026-10-02T00:00:00" });
+    expect(walk.events.F).not.toHaveProperty("scoreSum"); // never fetched: no totals to carry
+    expect(walk.events.D).toMatchObject({ scoreSum: 105, allianceCount: 6 });
     expect(walk.listLoadedAt).toBe(NOW + OPR_EVENT_LIST_REFRESH * 1000);
     expect((await ranksOf(kv)).teams.map(([t]) => t)).not.toContain(8); // B's team went with B
   });
@@ -411,7 +433,7 @@ describe("refreshOprRanks after an event ends", () => {
   });
 
   it("an ended event stays refetchable every OPR_GRACE_REFRESH for OPR_FINAL_GRACE_DAYS, then is final for good", async () => {
-    expect([OPR_FINAL_GRACE_DAYS, OPR_GRACE_REFRESH, OPR_WALK_VERSION]).toEqual([3, 21600, 2]);
+    expect([OPR_FINAL_GRACE_DAYS, OPR_GRACE_REFRESH, OPR_WALK_VERSION]).toEqual([3, 21600, 3]);
     const api = fakeApi({ events: [ev("G", "2026-12-04", "2026-12-05")] });
     const kv = new FakeKV();
     await run(api, kv, at(6));
@@ -488,6 +510,10 @@ describe("refreshOprRanks repairing a walk state of an older version", () => {
     for (const code of codes.slice(OPR_EVENTS_PER_RUN)) {
       expect(walk.events[code]).toEqual({ ...old().events[code], final: false });
     }
+    // only the refetched events, which have totals, feed the priors; the two left over add nothing
+    const priors = walkPriors(walk, "2026-12-01", [1]);
+    expect(priors.allianceCount).toBe(6 * OPR_EVENTS_PER_RUN);
+    expect(priors.history.get(1)).toHaveLength(OPR_EVENTS_PER_RUN);
 
     api.mockClear();
     clock.mockReturnValue(NOW + 600_000);
@@ -553,6 +579,24 @@ describe("seasonOprRank", () => {
     expect(await seasonOprRank({ get: async () => { throw new Error("kv down"); } }, 2026, 1)).toBeNull();
     expect(await seasonOprRank(stored([[2, 5, "A"]]), 2026, 1)).toBeNull();
     expect(await seasonOprRank(stored([[2, 5, "A"]]), 2025, 2)).toBeNull(); // another season's key
+  });
+});
+
+describe("seasonWalk", () => {
+  const walk = (version) => ({ version, listLoadedAt: 0, events: {} });
+
+  it("returns the season's walk state of this OPR_WALK_VERSION from one read", async () => {
+    const kv = new FakeKV({ [oprWalkKey(2026)]: JSON.stringify(walk(OPR_WALK_VERSION)) });
+    expect(await seasonWalk(kv, 2026)).toEqual(walk(3));
+    expect(kv.reads).toEqual(["opr:2026:walk"]);
+  });
+
+  it("is null for a missing binding, a missing key, a throwing read or another version", async () => {
+    expect(await seasonWalk(undefined, 2026)).toBeNull();
+    expect(await seasonWalk(new FakeKV(), 2026)).toBeNull();
+    expect(await seasonWalk({ get: async () => { throw new Error("kv down"); } }, 2026)).toBeNull();
+    expect(await seasonWalk(new FakeKV({ [oprWalkKey(2026)]: JSON.stringify(walk(2)) }), 2026)).toBeNull();
+    expect(await seasonWalk(new FakeKV({ [oprWalkKey(2026)]: JSON.stringify({ events: {} }) }), 2026)).toBeNull();
   });
 });
 

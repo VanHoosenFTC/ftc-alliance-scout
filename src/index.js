@@ -3,8 +3,8 @@
 
 import { adminPage, safeEqual } from "./admin.js";
 import { ApiError, config, createClient } from "./ftc.js";
-import { oprHistory, refreshOprRanks, seasonOprRank } from "./opr.js";
-import { teamEvent, teamInfo, teamSummary } from "./summary.js";
+import { oprHistory, refreshOprRanks, seasonOprRank, seasonWalk } from "./opr.js";
+import { seasonRating, teamEvent, teamInfo, teamSummary } from "./summary.js";
 import { refreshTeamList, searchTeams } from "./teams.js";
 import { refreshToaMap } from "./toa.js";
 
@@ -85,11 +85,14 @@ async function handle(url, env, ctx, calls, route, team, code) {
   const api = createClient(env, ctx, calls);
   if (route === "/api/team/:n") return json(200, await teamInfo(api, season, team));
   if (route === "/api/team/:n/summary") {
-    const [summary, oprRank] = await Promise.all([teamSummary(api, season, team),
-      seasonOprRank(env.TEAM_LIST, season, team)]);
-    return json(200, { ...summary, oprRank });
+    const [summary, oprRank, rating] = await Promise.all([teamSummary(api, season, team),
+      seasonOprRank(env.TEAM_LIST, season, team), seasonRating(seasonWalk(env.TEAM_LIST, season), team)]);
+    return json(200, { ...summary, oprRank, rating });
   }
-  if (route === "/api/team/:n/event/:code") return json(200, await teamEvent(api, season, team, code));
+  if (route === "/api/team/:n/event/:code") {
+    // the walk read runs alongside the FTC calls; the event's rating waits for it
+    return json(200, await teamEvent(api, season, team, code, undefined, seasonWalk(env.TEAM_LIST, season)));
+  }
   return json(404, { error: "Not found" });
 }
 

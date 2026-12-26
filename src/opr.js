@@ -2,6 +2,7 @@
 // Workers KV, and the lookup of one team's rank among all teams by best event npOPR.
 
 import { ApiError } from "./ftc.js";
+import { allianceTotals } from "./rating.js";
 import { computeOpr, eventStatus, npQualAlliances, parseDate, round2, todayUtc } from "./summary.js";
 import { requireKv, runRecord } from "./teams.js";
 
@@ -10,19 +11,26 @@ export const OPR_LIVE_REFRESH = 3600; // seconds; a live event is fetched again 
 export const OPR_EVENT_LIST_REFRESH = 21600; // seconds; an incomplete season's event list is reloaded after this
 export const OPR_FINAL_GRACE_DAYS = 3; // UTC days after its end date that an ended event stays refetchable
 export const OPR_GRACE_REFRESH = 21600; // seconds; an ended event in its grace period is fetched again after this
-export const OPR_WALK_VERSION = 2; // walk states of any other version have no final events (a one-time refetch)
+export const OPR_WALK_VERSION = 3; // walk states of any other version have no final events (a one-time refetch)
 
 export const oprKey = (season) => `opr:${season}`; // { season, updatedAt, teams: [[number, bestOpr, code], ...] }
 export const oprWalkKey = (season) => `opr:${season}:walk`; // { version, listLoadedAt, events: { code: {...} } }
 // The walk key also holds lastRun (the run record of the run that wrote it) and lastError ({ at, status } or null)
 
 /**
- * Every team's npOPR (non-penalty OPR, as FTCScout ranks by) at one event from its match list, as
- * [[team, npOpr], ...], from the non-penalty alliance scores of npQualAlliances.
+ * What the walk stores for one event from its match list: every team's npOPR (non-penalty OPR, as FTCScout ranks
+ * by) and qual match count as oprs [[team, npOpr, qualMatches], ...], and the alliance score totals scoreSum and
+ * allianceCount, all from the non-penalty alliance scores of npQualAlliances.
  */
-export function eventOprs(matches) {
-  return [...computeOpr(npQualAlliances(matches))].map(([t, x]) => [t, round2(x)]);
+export function eventWalkData(matches) {
+  const alliances = npQualAlliances(matches);
+  const { counts, scoreSum, allianceCount } = allianceTotals(alliances);
+  const oprs = [...computeOpr(alliances)].map(([t, x]) => [t, round2(x), counts.get(t)]);
+  return { oprs, scoreSum, allianceCount };
 }
+
+/** Every team's npOPR and qual match count at one event, as [[team, npOpr, qualMatches], ...]. */
+export const eventOprs = (matches) => eventWalkData(matches).oprs;
 
 /** Whether one of the walk state's events is final: never in a state of another OPR_WALK_VERSION. */
 export const isFinal = (state, e) => state.version === OPR_WALK_VERSION && e.final;
@@ -116,6 +124,10 @@ async function walkSeason(api, kv, season, saved, needsList, today, now, calls, 
         const old = state.events[ev.code];
         merged[ev.code] = { dateStart: ev.dateStart ?? null, dateEnd: ev.dateEnd ?? null,
           fetchedAt: old?.fetchedAt ?? null, final: old?.final ?? false, oprs: old?.oprs ?? [] };
+        if (old && "allianceCount" in old) {
+          merged[ev.code].scoreSum = old.scoreSum;
+          merged[ev.code].allianceCount = old.allianceCount;
+        }
       }
       state.events = merged;
       state.listLoadedAt = now;
@@ -124,7 +136,7 @@ async function walkSeason(api, kv, season, saved, needsList, today, now, calls, 
     for (const code of dueEvents(state, today, now)) {
       if (events >= OPR_EVENTS_PER_RUN || api.remaining() < 1) break;
       const matches = (await api(`${season}/matches/${code}`, undefined, { cache: false })).matches || [];
-      const e = { ...state.events[code], oprs: eventOprs(matches), fetchedAt: now };
+      const e = { ...state.events[code], ...eventWalkData(matches), fetchedAt: now };
       e.final = graceOver(e, today);
       state.events[code] = e;
       events++;
@@ -165,6 +177,20 @@ export async function seasonOprRank(kv, season, team) {
   const rank = 1 + list.teams.filter(([, x]) => x > entry[1]).length;
   const of = list.teams.length;
   return { rank, of, topPercent: Math.max(1, Math.ceil(rank / of * 100)), bestOpr: entry[1], event: entry[2] };
+}
+
+/**
+ * The season's OPR walk state from one KV read of its walk key, for the ratings: null when the binding or the key
+ * is missing, the read fails, or the state is of another OPR_WALK_VERSION.
+ */
+export async function seasonWalk(kv, season) {
+  if (!kv) return null;
+  try {
+    const state = await kv.get(oprWalkKey(season), "json");
+    return state?.version === OPR_WALK_VERSION ? state : null;
+  } catch {
+    return null;
+  }
 }
 
 const NO_RANK = { rank: null, of: null, topPercent: null, bestOpr: null, event: null };

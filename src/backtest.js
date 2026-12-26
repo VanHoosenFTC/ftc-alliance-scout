@@ -1,12 +1,15 @@
 // Leakage-free backtest: replays completed events in date order and predicts each qual match from earlier data
-// only, scoring the rating model next to two npOPR baselines. Pure; the Worker doesn't use this module. The rating's
+// only, scoring the rating model next to two npOPR baselines. Pure; the Worker doesn't use this module (it uses
+// rating.js, where fieldAverage lives; it is re-exported here). The rating's
 // prior discounts each earlier event by how long ago it ended and scales it by the field's drift since, both taken
 // from events that ended before the current one started.
 
 import {
-  ALLIANCE_SIZE, FIELD_MIN_ALLIANCES, FIELD_WINDOW_DAYS, daysBetween, predictAlliance, ratedOpr, teamPrior,
+  ALLIANCE_SIZE, allianceTotals, clampedEnd, fieldAverage, predictAlliance, ratedOpr, teamPrior,
 } from "./rating.js";
 import { computeOpr, npQualAlliances, parseDate } from "./summary.js";
+
+export { fieldAverage };
 
 export const MODELS = ["atEvent", "lastEvent", "rating"];
 
@@ -20,36 +23,9 @@ const byKeys = (...keys) => (a, b) => {
 /** One event's dates, npOPRs, qual match counts per team and alliance score totals, from all its matches. */
 function prepare(ev) {
   const start = parseDate(ev.dateStart) || "";
-  const listedEnd = parseDate(ev.dateEnd);
-  const end = listedEnd && listedEnd > start ? listedEnd : start; // never before its start, so it can't see itself
+  const end = clampedEnd(start, parseDate(ev.dateEnd));
   const alliances = npQualAlliances(ev.matches || []);
-  const counts = new Map();
-  for (const [ts] of alliances) for (const t of ts) counts.set(t, (counts.get(t) || 0) + 1);
-  return { ev, code: ev.code || "", start, end, oprs: computeOpr(alliances), counts,
-    scoreSum: alliances.reduce((s, [, score]) => s + score, 0), allianceCount: alliances.length };
-}
-
-/**
- * The field average at `date` over pooled events [{ end, scoreSum, allianceCount }]: mean alliance score / ALLIANCE_SIZE
- * over the events ending in the FIELD_WINDOW_DAYS before it (on `date` too when `inclusive`), or over every pooled
- * event ending by then when fewer than FIELD_MIN_ALLIANCES alliances fall in the window; null with no alliances.
- */
-export function fieldAverage(pool, date, inclusive) {
-  let windowSum = 0;
-  let windowCount = 0;
-  let allSum = 0;
-  let allCount = 0;
-  for (const { end, scoreSum, allianceCount } of pool) {
-    if (inclusive ? end > date : end >= date) continue;
-    allSum += scoreSum;
-    allCount += allianceCount;
-    if (daysBetween(end, date) <= FIELD_WINDOW_DAYS) {
-      windowSum += scoreSum;
-      windowCount += allianceCount;
-    }
-  }
-  if (windowCount >= FIELD_MIN_ALLIANCES) return windowSum / windowCount / ALLIANCE_SIZE;
-  return allCount ? allSum / allCount / ALLIANCE_SIZE : null;
+  return { ev, code: ev.code || "", start, end, oprs: computeOpr(alliances), ...allianceTotals(alliances) };
 }
 
 /** The event's scored qual matches with two alliances, as [matchNumber, [[red, score], [blue, score]]], in order. */
