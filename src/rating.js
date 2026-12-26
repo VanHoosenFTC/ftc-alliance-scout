@@ -106,42 +106,97 @@ export function predictAlliance(ratings, teams) {
 }
 
 /**
+ * fieldAverage(pool, date, inclusive) as a function of (date, inclusive) over a fixed pool, for many dates: the
+ * pool's events are summed per end date once, with running totals, so each call is a binary search.
+ */
+export function fieldAverages(pool) {
+  const byEnd = new Map(); // end → [scoreSum, allianceCount]
+  for (const { end, scoreSum, allianceCount } of pool) {
+    const totals = byEnd.get(end);
+    if (totals) {
+      totals[0] += scoreSum;
+      totals[1] += allianceCount;
+    } else {
+      byEnd.set(end, [scoreSum, allianceCount]);
+    }
+  }
+  const ends = [...byEnd.keys()].sort();
+  const days = ends.map((end) => daysBetween(ends[0], end));
+  const sums = [0];
+  const counts = [0];
+  ends.forEach((end, i) => {
+    sums.push(sums[i] + byEnd.get(end)[0]);
+    counts.push(counts[i] + byEnd.get(end)[1]);
+  });
+  // the number of ends before `date`, or on it too when `inclusive`
+  const below = (date, inclusive) => {
+    let lo = 0;
+    let hi = ends.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (inclusive ? ends[mid] <= date : ends[mid] < date) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  return (date, inclusive) => {
+    const n = below(date, inclusive);
+    if (!n) return null;
+    const from = daysBetween(ends[0], date) - FIELD_WINDOW_DAYS; // window ends: at least this many days in
+    let w = n;
+    while (w > 0 && days[w - 1] >= from) w--;
+    const windowCount = counts[n] - counts[w];
+    if (windowCount >= FIELD_MIN_ALLIANCES) return (sums[n] - sums[w]) / windowCount / ALLIANCE_SIZE;
+    return counts[n] ? sums[n] / counts[n] / ALLIANCE_SIZE : null;
+  };
+}
+
+/**
  * The prior inputs at an event starting on `start` (YYYY-MM-DD) from an OPR walk state, the way backtest() builds
- * them: the walk events with a numeric allianceCount and a (clamped) end before `start` are pooled, in end, start,
- * code order. Returns { history: Map team → [{ opr, matches, end, fieldThen }] (only the given teams, oldest first),
- * fieldNow, scoreSum, allianceCount }. One pass over the events; fieldThen is worked out only for the events that
- * hold one of the teams.
+ * them: the walk events with a numeric allianceCount and a (clamped) end before `start` are pooled. Returns
+ * { history: Map team → [{ opr, matches, end, fieldThen }] (only the given teams, in end, start, code order),
+ * fieldNow, scoreSum, allianceCount }. One pass over the events, parsing each distinct date string once; the field
+ * averages come from per-date totals (fieldAverages), once per distinct end date.
  */
 export function walkPriors(state, start, teams) {
   const wanted = new Set(teams);
+  const parsed = new Map(); // date string → parseDate result
+  const date = (s) => {
+    if (!parsed.has(s)) parsed.set(s, parseDate(s));
+    return parsed.get(s);
+  };
   const pool = [];
-  for (const [code, e] of Object.entries(state.events)) {
-    if (typeof e.allianceCount !== "number") continue; // not refetched since the walk stored totals
-    const from = parseDate(e.dateStart) || "";
-    const end = clampedEnd(from, parseDate(e.dateEnd));
-    if (end && end < start) pool.push({ code, start: from, end, e, scoreSum: e.scoreSum, allianceCount: e.allianceCount });
-  }
-  const key = (q) => [q.end, q.start, q.code];
-  pool.sort((a, b) => {
-    const [x, y] = [key(a), key(b)];
-    const i = x.findIndex((v, j) => v !== y[j]);
-    return i < 0 ? 0 : x[i] < y[i] ? -1 : 1;
-  });
-  const history = new Map();
+  const held = new Map(); // team → [{ opr, matches, end, start, code }]
   let scoreSum = 0;
   let allianceCount = 0;
-  for (const q of pool) {
-    scoreSum += q.scoreSum;
-    allianceCount += q.allianceCount;
-    let fieldThen;
-    for (const [t, opr, matches] of q.e.oprs) {
+  for (const [code, e] of Object.entries(state.events)) {
+    if (typeof e.allianceCount !== "number") continue; // not refetched since the walk stored totals
+    const from = date(e.dateStart) || "";
+    const end = clampedEnd(from, date(e.dateEnd));
+    if (!end || end >= start) continue;
+    pool.push({ end, scoreSum: e.scoreSum, allianceCount: e.allianceCount });
+    scoreSum += e.scoreSum;
+    allianceCount += e.allianceCount;
+    for (const [t, opr, matches] of e.oprs) {
       if (!wanted.has(t)) continue;
-      if (fieldThen === undefined) fieldThen = fieldAverage(pool, q.end, true);
-      if (!history.has(t)) history.set(t, []);
-      history.get(t).push({ opr, matches, end: q.end, fieldThen });
+      if (!held.has(t)) held.set(t, []);
+      held.get(t).push({ opr, matches, end, start: from, code });
     }
   }
-  return { history, fieldNow: fieldAverage(pool, start, false), scoreSum, allianceCount };
+  const field = fieldAverages(pool);
+  const fieldThen = new Map(); // end → field average on it
+  const then = (end) => {
+    if (!fieldThen.has(end)) fieldThen.set(end, field(end, true));
+    return fieldThen.get(end);
+  };
+  // by end, start, then code: codes are unique within a walk, so no two entries tie
+  const order = (a, b) => {
+    const k = ["end", "start", "code"].find((key) => a[key] !== b[key]);
+    return a[k] < b[k] ? -1 : 1;
+  };
+  const history = new Map([...held].map(([t, list]) => [t, list.sort(order)
+    .map(({ opr, matches, end }) => ({ opr, matches, end, fieldThen: then(end) }))]));
+  return { history, fieldNow: field(start, false), scoreSum, allianceCount };
 }
 
 /**

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { backtest, fieldAverage as backtestFieldAverage } from "../src/backtest.js";
 import {
   ALLIANCE_SIZE, DRIFT_MAX, DRIFT_MIN, FIELD_MIN_ALLIANCES, FIELD_WINDOW_DAYS, PRIOR_HALF_LIFE_DAYS, PRIOR_SHRINK,
-  PRIOR_WEIGHT, allianceTotals, clampedEnd, daysBetween, fieldAverage, predictAlliance, ratedOpr, teamPrior,
+  PRIOR_WEIGHT, allianceTotals, clampedEnd, daysBetween, fieldAverage, fieldAverages, predictAlliance, ratedOpr, teamPrior,
   walkPriors, walkRatings,
 } from "../src/rating.js";
 import { computeOpr, npQualAlliances } from "../src/summary.js";
@@ -127,6 +127,22 @@ describe("shared model helpers", () => {
     const t = allianceTotals([[[1, 2], 30], [[1, 3], 12]]);
     expect([...t.counts]).toEqual([[1, 2], [2, 1], [3, 1]]);
     expect([t.scoreSum, t.allianceCount]).toEqual([42, 2]);
+  });
+
+  it("fieldAverages gives fieldAverage's answer for every date, inside and outside the window", () => {
+    // ends spread over three months, several per date, some with 200+ alliances in a 28-day window
+    const pool = [];
+    for (let i = 0; i < 60; i++) {
+      const end = `2026-${String(9 + Math.floor(i / 25)).padStart(2, "0")}-${String(1 + (i * 7) % 28).padStart(2, "0")}`;
+      pool.push({ end, scoreSum: 37 * i + 11, allianceCount: 3 + (i * 13) % 40 });
+    }
+    const field = fieldAverages(pool);
+    const dates = ["2026-08-15", "2026-09-01", "2026-09-10", "2026-10-05", "2026-10-28", "2026-11-03", "2026-12-31",
+      ...pool.map((q) => q.end)];
+    for (const date of dates) {
+      for (const inclusive of [true, false]) expect(field(date, inclusive)).toBe(fieldAverage(pool, date, inclusive));
+    }
+    expect(fieldAverages([])("2026-10-01", true)).toBeNull();
   });
 
   it("backtest.js re-exports the same fieldAverage", () => {
