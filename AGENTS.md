@@ -20,7 +20,7 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `/api/team/:n/event/:code` (`teamEvent`) returns one event's `eventSummary`:
   record, rank, npOPR (`opr`, `oprRank`: least squares over the qualification
   alliances from `npQualAlliances` in `summary.js`, each alliance's final score less
-  the other alliance's foul points; the walk's `eventOprs` uses the same helper), the team's
+  the other alliance's foul points; the walk's `eventWalkData` uses the same helper), the team's
   match results, and `autoOpr`/`teleopOpr` from the same least squares over the
   qualification score details (`{season}/scores/{code}/qual`,
   `autoPoints`/`teleopPoints`, penalties excluded). `handle()` decodes `:code` once
@@ -365,14 +365,16 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `[[previews.kv_namespaces]]` configure Workers Previews (one per branch): the same
   vars, and `TEAM_LIST` bound to the separate `PREVIEW_TEAM_LIST` namespace, which
   holds a one-time copy of production's `teams:<season>` because crons don't run in
-  Previews (so Previews have no `opr:<season>` and `oprRank` is `null` there). Preview FTC secrets live in the Preview base config. Never point
+  Previews (so Previews have no `opr:<season>` or `opr:<season>:walk`, and `oprRank` and every `rating` field are `null` there). Preview FTC secrets live in the Preview base config. Never point
   `previews` at production resources.
 - `src/rating.js`, `src/backtest.js` and `src/backtest-cli.js`: a per-team rating
   model and its backtest. The Worker uses `rating.js` (through `summary.js` and
   `opr.js`) for the routes' `rating` fields; `backtest.js` and `backtest-cli.js` are
   still not used by the Worker (nothing in `index.js` imports them).
   `walkPriors(state, start, teams)` builds the prior inputs from an OPR walk state the
-  way `backtest()` does, in one pass and with history only for the teams asked about,
+  way `backtest()` does, in one pass and with history only for the teams asked about
+  (each distinct date string parsed once; the field averages from per-date running totals
+  through `fieldAverages(pool)`, which answers like `fieldAverage` with a binary search),
   and `walkRatings(state, start, alliances, teams)` turns them into ratings; `clampedEnd`
   and `allianceTotals` are shared with backtest's `prepare`.
   `rating.js` is pure: the rating is npOPR solved by least squares with a ridge pull
