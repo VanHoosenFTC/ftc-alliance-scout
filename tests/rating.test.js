@@ -1,31 +1,64 @@
 import { describe, expect, it } from "vitest";
 import {
-  ALLIANCE_SIZE, PRIOR_SHRINK, PRIOR_WEIGHT, RECENCY_DECAY, predictAlliance, ratedOpr, teamPrior,
+  ALLIANCE_SIZE, DRIFT_MAX, DRIFT_MIN, FIELD_MIN_ALLIANCES, FIELD_WINDOW_DAYS, PRIOR_HALF_LIFE_DAYS, PRIOR_SHRINK,
+  PRIOR_WEIGHT, daysBetween, predictAlliance, ratedOpr, teamPrior,
 } from "../src/rating.js";
 import { computeOpr } from "../src/summary.js";
 
 describe("constants", () => {
   it("are the tuned values", () => {
-    expect([PRIOR_WEIGHT, PRIOR_SHRINK, RECENCY_DECAY, ALLIANCE_SIZE]).toEqual([2, 1, 0.5, 2]);
+    expect([PRIOR_WEIGHT, PRIOR_SHRINK, ALLIANCE_SIZE]).toEqual([2, 1, 2]);
+    expect([PRIOR_HALF_LIFE_DAYS, FIELD_WINDOW_DAYS, FIELD_MIN_ALLIANCES, DRIFT_MIN, DRIFT_MAX])
+      .toEqual([56, 28, 200, 0.67, 1.5]);
+  });
+});
+
+describe("daysBetween", () => {
+  it("counts whole UTC days, negative when the second date is earlier", () => {
+    expect(daysBetween("2025-01-01", "2025-02-26")).toBe(56);
+    expect(daysBetween("2025-03-01", "2025-03-01")).toBe(0);
+    expect(daysBetween("2025-03-10", "2025-03-01")).toBe(-9);
+    expect(daysBetween("2024-02-28", "2024-03-01")).toBe(2); // leap year
   });
 });
 
 describe("teamPrior", () => {
+  const entry = (opr, matches, end, fieldThen = null) => ({ opr, matches, end, fieldThen });
+
   it("is the field mean with no history", () => {
-    expect(teamPrior([], 12.5)).toBe(12.5);
+    expect(teamPrior([], 12.5, "2025-03-01", 10)).toBe(12.5);
   });
 
-  it("shrinks one event toward the field mean", () => {
-    // (6·30 + 1·10) / (6 + 1)
-    expect(teamPrior([{ opr: 30, matches: 6 }], 10)).toBeCloseTo(190 / 7, 10);
+  it("halves an event's weight every PRIOR_HALF_LIFE_DAYS days", () => {
+    // 56 days: weight 4 · 0.5 = 2, drift 10 / 10 = 1: (10 + 2·20) / (1 + 2)
+    expect(teamPrior([entry(20, 4, "2025-01-01", 10)], 10, "2025-02-26", 10)).toBeCloseTo(50 / 3, 10);
+    // 112 days: weight 8 · 0.25 = 2; a day gap of 0: weight 3: (15 + 2·10 + 3·40) / (1 + 2 + 3)
+    const history = [entry(10, 8, "2025-01-01"), entry(40, 3, "2025-04-23")];
+    expect(teamPrior(history, 15, "2025-04-23", 20)).toBeCloseTo(155 / 6, 10);
+    // 28 days: weight 2 · 0.5^0.5
+    const w = 2 * Math.SQRT1_2;
+    expect(teamPrior([entry(30, 2, "2025-02-01")], 10, "2025-03-01", null)).toBeCloseTo((10 + w * 30) / (1 + w), 10);
   });
 
-  it("weights older events down by RECENCY_DECAY per event", () => {
-    // weights 5·0.25, 4·0.5, 6 (oldest first): (1.25·10 + 2·40 + 6·20 + 1·15) / (1.25 + 2 + 6 + 1)
-    const history = [{ opr: 10, matches: 5 }, { opr: 40, matches: 4 }, { opr: 20, matches: 6 }];
-    expect(teamPrior(history, 15)).toBeCloseTo(227.5 / 10.25, 10);
-    // (2.5·10 + 5·20 + 1·10) / (2.5 + 5 + 1)
-    expect(teamPrior([{ opr: 10, matches: 5 }, { opr: 20, matches: 5 }], 10)).toBeCloseTo(135 / 8.5, 10);
+  it("clamps a negative day gap (an end after the start) to 0", () => {
+    // full weight 5: (10 + 5·30) / (1 + 5)
+    expect(teamPrior([entry(30, 5, "2025-03-10")], 10, "2025-03-01", null)).toBeCloseTo(160 / 6, 10);
+  });
+
+  it("scales each npOPR by the field's drift, clamped to DRIFT_MIN and DRIFT_MAX", () => {
+    const at = (fieldThen, fieldNow) => teamPrior([entry(30, 2, "2025-03-01", fieldThen)], 10, "2025-03-01", fieldNow);
+    expect(at(20, 24)).toBeCloseTo((10 + 2 * 30 * 1.2) / 3, 10); // unclamped 24 / 20
+    expect(at(20, 10)).toBeCloseTo((10 + 2 * 30 * DRIFT_MIN) / 3, 10); // 0.5 clamped up to 0.67
+    expect(at(20, 40)).toBeCloseTo((10 + 2 * 30 * DRIFT_MAX) / 3, 10); // 2 clamped down to 1.5
+  });
+
+  it("uses a drift factor of 1 when a field average is null or not positive", () => {
+    const plain = (10 + 2 * 30) / 3;
+    const at = (fieldThen, fieldNow) => teamPrior([entry(30, 2, "2025-03-01", fieldThen)], 10, "2025-03-01", fieldNow);
+    expect(at(null, 20)).toBeCloseTo(plain, 10);
+    expect(at(20, null)).toBeCloseTo(plain, 10);
+    expect(at(0, 20)).toBeCloseTo(plain, 10);
+    expect(at(20, -5)).toBeCloseTo(plain, 10);
   });
 });
 
