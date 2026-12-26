@@ -50,11 +50,12 @@ export function mockApi(routes) {
 // The URLs fetched so far, in order.
 export const fetched = (fetch) => fetch.mock.calls.map((c) => String(c[0]));
 
-// A team's summary route and one event route per live or completed event, each answering `results[code]` or {}.
-export function teamRoutes(num, events, { season = 2026, team = {}, oprRank = null, results = {} } = {}) {
+// A team's summary route (with `rating`) and one event route per live or completed event, each answering
+// `results[code]` or {}.
+export function teamRoutes(num, events, { season = 2026, team = {}, oprRank = null, rating = null, results = {} } = {}) {
   const q = season ? `?season=${season}` : "";
   const routes = {
-    [`/api/team/${num}/summary${q}`]: { season, team: { number: num, name: `Team ${num}`, ...team }, oprRank, events },
+    [`/api/team/${num}/summary${q}`]: { season, team: { number: num, name: `Team ${num}`, ...team }, oprRank, rating, events },
   };
   for (const ev of events) {
     if (ev.status === "upcoming") continue;

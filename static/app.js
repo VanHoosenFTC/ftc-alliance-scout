@@ -268,6 +268,7 @@ function eventCard(ev) {
         <div><div class="k">Rank</div><div class="v">${ev.rank ? `${ev.rank}<span class="muted" style="font-weight:400;font-size:13px">/${ev.teamCount ?? "?"}</span>` : "—"}</div></div>
         <div><div class="k">Record</div><div class="v">${fmtRecord(ev.record)}</div></div>
         <div><div class="k">npOPR</div><div class="v">${fmtNum(ev.opr)}${ev.oprRank ? `<div class="muted" style="font-weight:400;font-size:12px">${ordinal(ev.oprRank)} at event</div>` : ""}</div></div>
+        <div><div class="k">Scout rating</div><div class="v">${esc(numOrDash(ev.rating))}</div></div>
       </div>`;
   }
   const loaded = ev.load !== "loading" && ev.load !== "error"; // stats and matches only once loaded
@@ -336,22 +337,24 @@ function matchRow(m, code, index) {
     </div>`;
 }
 
-// An unplayed match: the predicted score (alliance npOPR sums) in place of the score, and no result.
+// An unplayed match: the predicted scores (alliance npOPR sums, then rating sums) in place of the score, and no result.
 function upcomingRow(m, code, index) {
   const teams = (list) => (list && list.length ? list.map(esc).join(", ") : "—");
-  let score = "—";
-  if (m.predictedRed != null && m.predictedBlue != null) {
-    const red = esc(fmtNum(m.predictedRed)), blue = esc(fmtNum(m.predictedBlue));
-    score = `<span class="muted">pred.</span> ${m.alliance === "red" ? `<b>${red}</b>` : red}-${m.alliance === "blue" ? `<b>${blue}</b>` : blue}`;
-  }
+  const line = (label, r, b) => {
+    if (r == null || b == null) return null;
+    const red = esc(fmtNum(r)), blue = esc(fmtNum(b));
+    return `<span class="muted">${label}</span> ${m.alliance === "red" ? `<b>${red}</b>` : red}-${m.alliance === "blue" ? `<b>${blue}</b>` : blue}`;
+  };
+  const score = line("pred.", m.predictedRed, m.predictedBlue) ?? "—";
+  const rating = line("rating", m.ratingRed, m.ratingBlue) ?? '<span class="muted">rating</span> —';
   return `
-    <button type="button" class="match ${m.alliance === "blue" ? "blue" : "red"}" data-code="${esc(code)}" data-list="upcoming" data-match="${index}" title="Predicted score from npOPRs at this event. Open in alliance builder">
+    <button type="button" class="match ${m.alliance === "blue" ? "blue" : "red"}" data-code="${esc(code)}" data-list="upcoming" data-match="${index}" title="Predicted scores from npOPRs and from alliance-scout ratings at this event. Open in alliance builder">
       <span class="match-name">${esc(m.name)} <span class="muted">${esc(m.level)}</span></span>
       <span class="match-teams">
         <span class="alliance-label">${m.alliance === "blue" ? "Blue" : "Red"}</span>
         with ${teams(m.partners)} <span class="muted">vs</span> ${teams(m.opponents)}
       </span>
-      <span class="match-score">${score}</span>
+      <span class="match-score"><span class="score-line">${score}</span><span class="score-line">${rating}</span></span>
       <span class="match-result"></span>
       <span class="match-open" aria-hidden="true"><span class="match-open-label">Alliance builder</span><span class="match-open-short">Builder</span> <span class="match-chevron">›</span></span>
       <span class="visually-hidden">Open in alliance builder</span>
@@ -372,8 +375,11 @@ window.addEventListener("resize", () => {
   $("opr-chart-slot").innerHTML = oprChart(lastSummary.events, lastSummary.team.number, window.innerWidth);
 });
 
+// A rating from the API, or "—" when it is null or not a number.
+const numOrDash = (x) => (typeof x === "number" ? fmtNum(x) : "—");
+
 // The stats grid, with a note while event requests are pending and one for each event that failed.
-function statsHtml(events) {
+function statsHtml(events, rating) {
   const s = seasonNumbers(events);
   const asked = events.filter((e) => e.load).length;
   const pending = events.filter((e) => e.load === "loading").length;
@@ -385,6 +391,7 @@ function statsHtml(events) {
       <div class="stat"><div class="label">Season record</div><div class="value">${fmtRecord(s.record)}</div><div class="sub">W-L-T, all matches</div></div>
       <div class="stat"><div class="label">Best npOPR</div><div class="value">${fmtNum(s.bestOpr)}</div><div class="sub">Non-penalty OPR, quals</div></div>
       <div class="stat"><div class="label">Latest npOPR</div><div class="value">${fmtNum(s.latestOpr)}</div><div class="sub">Avg ${fmtNum(s.avgOpr)}</div></div>
+      <div class="stat"><div class="label">Scout rating</div><div class="value">${esc(numOrDash(rating))}</div><div class="sub">Alliance-scout rating: npOPR pulled toward past events, not npOPR</div></div>
       <div class="stat"><div class="label">Events</div><div class="value">${s.eventsPlayed}</div><div class="sub">${s.eventsUpcoming} upcoming</div></div>
     </div>`;
 }
@@ -392,7 +399,7 @@ function statsHtml(events) {
 // Redraws the stats and the chart from the events loaded so far.
 function renderSeason(d) {
   if (d !== lastSummary) return;
-  $("home-stats").innerHTML = statsHtml(d.events);
+  $("home-stats").innerHTML = statsHtml(d.events, d.rating);
   $("opr-chart-slot").innerHTML = oprChart(d.events, d.team.number, window.innerWidth);
 }
 
@@ -413,7 +420,7 @@ function renderHome(d) {
       ${esc(loc)}${t.school ? " · " + esc(t.school) : ""}${t.rookieYear ? " · Rookie year " + esc(t.rookieYear) : ""}
     </div>
 
-    <div id="home-stats">${statsHtml(d.events)}</div>
+    <div id="home-stats">${statsHtml(d.events, d.rating)}</div>
     <div class="opr-rank-row">
 ${r ? `      <div class="opr-rank">npOPR rank #${esc(fmtInt(r.rank))} of ${esc(fmtInt(r.of))} teams · top ${esc(fmtInt(r.topPercent))}% · best npOPR ${esc(fmtNum(r.bestOpr))}</div>
 ` : ""}      <button type="button" id="opr-history-btn" class="link-btn opr-history-btn">OPR history ›</button>
@@ -557,7 +564,7 @@ function setAllianceEvent(ev) {
 function setSlot(i, state) {
   slots[i] = { ...state, token: slots[i].token + 1 };
   renderSlot(i);
-  renderPrediction();
+  PREDICTIONS.forEach(renderPrediction);
   ALLIANCES.forEach(renderAlliance);
 }
 
@@ -595,6 +602,7 @@ async function loadSlot(i, num, tried) {
   if (slots[i].token !== token) return;
   const events = d.events.map((ev, j) => (results[j].status === "fulfilled" ? { ...ev, ...results[j].value } : ev));
   const here = allianceEvent && events.find((x) => x.code === allianceEvent.code && typeof x.opr === "number");
+  const ratedHere = allianceEvent && events.find((x) => x.code === allianceEvent.code && typeof x.rating === "number");
   const s = seasonNumbers(events);
   const numOrNull = (x) => (typeof x === "number" ? x : null);
   const failed = results.filter((r) => r.status === "rejected").length;
@@ -606,6 +614,8 @@ async function loadSlot(i, num, tried) {
     source: here ? "at this event" : s.latestOpr != null ? "season latest" : null,
     // The event's own OPR doesn't depend on the other events, so the note goes with season numbers only
     leftOut: here ? null : leftOutNote(failed),
+    rating: ratedHere ? ratedHere.rating : numOrNull(d.rating),
+    ratingSource: ratedHere ? "at this event" : typeof d.rating === "number" ? "season" : null,
   });
 }
 
@@ -623,25 +633,37 @@ function renderSlot(i) {
       <div>${s.opr != null ? `npOPR <b>${fmtNum(s.opr)}</b>` : '<span class="muted">no npOPR yet</span>'}
         · Auto <b>${fmtNum(s.autoOpr)}</b> · Teleop <b>${fmtNum(s.teleopOpr)}</b>
         ${s.source ? `<span class="muted">${s.source}</span>` : ""}</div>
+      <div>${s.rating != null ? `Scout rating <b>${esc(fmtNum(s.rating))}</b> <span class="muted">${s.ratingSource}</span>` : '<span class="muted">no scout rating yet</span>'}</div>
       ${s.leftOut ? `<div class="muted">${s.leftOut}</div>` : ""}`;
   } else {
     info.innerHTML = "";
   }
 }
 
-function renderPrediction() {
+// The two prediction blocks, npOPR then rating, drawn by the same code with their own labels.
+const PREDICTIONS = [
+  { key: "opr", el: "alliance-prediction", heading: "", none: "No prediction yet.", missing: "has no npOPR yet",
+    scoreLabel: "", barPrefix: "", negative: "Negative npOPRs count as 0 in the prediction." },
+  { key: "rating", el: "alliance-rating-prediction", heading: "Alliance-scout rating prediction",
+    none: "No rating prediction yet.", missing: "has no scout rating yet", scoreLabel: " (rating)",
+    barPrefix: "Rating: ", negative: "Negative ratings count as 0 in the prediction." },
+];
+
+function renderPrediction(p) {
   const missing = slots.map((s, i) => {
     if (s.status === "loading") return `${SLOT_NAMES[i]} is loading`;
-    if (s.status === "ready" && s.opr == null) return `team ${esc(s.num)} (${SLOT_NAMES[i]}) has no npOPR yet`;
+    if (s.status === "ready" && s[p.key] == null) return `team ${esc(s.num)} (${SLOT_NAMES[i]}) ${p.missing}`;
     if (s.status !== "ready") return `${SLOT_NAMES[i]} is empty`;
     return null;
   }).filter(Boolean);
-  const out = $("alliance-prediction");
+  const out = $(p.el);
+  const heading = p.heading ? `<h2 class="prediction-title">${p.heading}</h2>` : "";
   if (missing.length) {
-    out.innerHTML = `<div class="muted">No prediction yet. Waiting on: ${missing.join("; ")}.</div>`;
+    out.innerHTML = `${heading}
+    <div class="muted">${p.none} Waiting on: ${missing.join("; ")}.</div>`;
     return;
   }
-  const { red, blue, margin } = predictedScores(slots);
+  const { red, blue, margin } = predictedScores(slots, p.key);
   const verdict = red === blue
     ? "Predicted tie"
     : `<span class="${Number(red) > Number(blue) ? "red" : "blue"}">${Number(red) > Number(blue) ? "Red" : "Blue"}</span> wins by ${margin}`;
@@ -649,17 +671,17 @@ function renderPrediction() {
   const r = Math.max(0, Number(red)), b = Math.max(0, Number(blue));
   const redPct = r + b <= 0 || red === blue ? 50 : pct(r, r + b);
   const bluePct = 100 - redPct;
-  const barLabel = `Red ${red} (${redPct}%), Blue ${blue} (${bluePct}%)`;
-  out.innerHTML = `
+  const barLabel = `${p.barPrefix}Red ${red} (${redPct}%), Blue ${blue} (${bluePct}%)`;
+  out.innerHTML = `${heading}
     <div class="prediction-scores">
-      <div class="score red"><div class="k">Red predicted</div><div class="v">${red}</div></div>
-      <div class="score blue"><div class="k">Blue predicted</div><div class="v">${blue}</div></div>
+      <div class="score red"><div class="k">Red predicted${p.scoreLabel}</div><div class="v">${red}</div></div>
+      <div class="score blue"><div class="k">Blue predicted${p.scoreLabel}</div><div class="v">${blue}</div></div>
     </div>
     <div class="prediction-bar" role="img" aria-label="${barLabel}" title="${barLabel}">
       <div class="seg red" style="width: ${redPct}%"></div><div class="seg blue" style="width: ${bluePct}%"></div>
     </div>
     <div class="prediction-verdict">${verdict}</div>
-    ${slots.some((s) => shown(s.opr) < 0) ? '<div class="muted">Negative npOPRs count as 0 in the prediction.</div>' : ""}`;
+    ${slots.some((s) => shown(s[p.key]) < 0) ? `<div class="muted">${p.negative}</div>` : ""}`;
 }
 
 // Alliance panels: sums and strategy notes, from the OPRs as shown (one decimal).

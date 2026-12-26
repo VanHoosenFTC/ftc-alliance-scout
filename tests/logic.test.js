@@ -240,6 +240,13 @@ describe("predictedScores and allianceSum", () => {
     expect(predictedScores(slots)).toEqual({ red: "15.0", blue: "8.0", margin: "7.0" });
   });
 
+  it("sums another key when given one, the npOPR by default", () => {
+    const slots = [{ opr: 1, rating: 10.04 }, { opr: 2, rating: -5 }, { opr: 3, rating: 4 }, { opr: 4, rating: 2.5 }];
+    expect(predictedScores(slots, "rating")).toEqual({ red: "10.0", blue: "6.5", margin: "3.5" });
+    expect(predictedScores(slots)).toEqual(predictedScores(slots, "opr"));
+    expect(predictedScores(slots)).toEqual({ red: "3.0", blue: "7.0", margin: "4.0" });
+  });
+
   it("gives a zero margin on a tie", () => {
     expect(predictedScores([{ opr: 1 }, { opr: 2 }, { opr: 3 }, { opr: 0 }])).toEqual({ red: "3.0", blue: "3.0", margin: "0.0" });
   });

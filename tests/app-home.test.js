@@ -86,6 +86,7 @@ describe("team view", () => {
       "Season record7-2-1W-L-T, all matches",
       "Best npOPR60.0Non-penalty OPR, quals",
       "Latest npOPR60.0Avg 50.0",
+      "Scout rating—Alliance-scout rating: npOPR pulled toward past events, not npOPR",
       "Events31 upcoming",
     ]);
   });
@@ -106,6 +107,16 @@ describe("team view", () => {
     expect(text(document.querySelector(".team-header"))).toBe("25819");
     expect(text(document.querySelector(".team-meta"))).toBe("");
     expect($("home-stats").querySelector(".stats-note")).toBeNull();
+  });
+
+  it("shows the summary's scout rating as a fifth stats card, or a dash", async () => {
+    await loadSaved({ "/api/config": CONFIG, ...teamRoutes(25819, [], { team: TEAM, rating: 61.234 }) });
+    const cards = [...$("home-stats").querySelectorAll(".stat")].map((s) => text(s));
+    expect(cards).toHaveLength(5);
+    expect(cards[3]).toBe("Scout rating61.2Alliance-scout rating: npOPR pulled toward past events, not npOPR");
+    await loadSaved({ "/api/config": CONFIG, ...teamRoutes(25819, [], { team: TEAM, rating: null }) });
+    expect(text($("home-stats").querySelectorAll(".stat")[3])).toBe(
+      "Scout rating—Alliance-scout rating: npOPR pulled toward past events, not npOPR");
   });
 
   it("shows the oprRank line in its exact format", async () => {
@@ -215,8 +226,8 @@ describe("event cards", () => {
     await loadSaved(routes());
     const old = card("USMIOLD"), past = card("USMIPAST");
     expect(text(old.querySelector(".event-meta"))).toMatch(/ · Gym, Flint, MI · Qualifier$/);
-    expect(text(old.querySelector(".event-stats"))).toBe("Rank2/24 Record3-1-0 npOPR40.03rd at event");
-    expect(text(past.querySelector(".event-stats"))).toBe("Rank1/? Record4-1-1 npOPR60.01st at event");
+    expect(text(old.querySelector(".event-stats"))).toBe("Rank2/24 Record3-1-0 npOPR40.03rd at event Scout rating—");
+    expect(text(past.querySelector(".event-stats"))).toBe("Rank1/? Record4-1-1 npOPR60.01st at event Scout rating—");
     expect(text(past.querySelector(".event-name"))).toBe("Past <Event>REMOTE");
     expect(text(past.querySelector(".event-meta"))).not.toContain("·");
 
@@ -274,7 +285,7 @@ describe("event cards", () => {
     await loadSaved(routes({ USMILIVE: { ...RESULTS.USMILIVE, opr: 33, oprRank: null } }));
     const live = card("USMILIVE");
     expect(text(live.querySelector(".event-name"))).toBe("Live EventLIVE");
-    expect(text(live.querySelector(".event-stats"))).toBe("Rank— Record1-0-0 npOPR33.0");
+    expect(text(live.querySelector(".event-stats"))).toBe("Rank— Record1-0-0 npOPR33.0 Scout rating—");
     expect(live.querySelector(".event-video")).toBeNull();
     const details = live.querySelector("details");
     expect(details.open).toBe(true);
@@ -282,7 +293,7 @@ describe("event cards", () => {
     expect(details.querySelector(".match-help")).not.toBeNull();
     expect([...details.querySelectorAll(".match-group-title")].map(text)).toEqual(["Completed (1)", "Upcoming (2)"]);
     const upcoming = [...details.querySelectorAll('button.match[data-list="upcoming"]')];
-    expect(upcoming.map((b) => text(b.querySelector(".match-score")))).toEqual(["pred. 40.0-55.5", "—"]);
+    expect(upcoming.map((b) => text(b.querySelector(".match-score .score-line")))).toEqual(["pred. 40.0-55.5", "—"]);
     expect(upcoming[0].querySelector(".match-score").innerHTML).toContain("40.0-<b>55.5</b>");
     expect(upcoming[1].classList.contains("red")).toBe(true);
     expect(text(upcoming[1].querySelector(".match-teams"))).toBe("Red with — vs 555");
@@ -300,11 +311,32 @@ describe("event cards", () => {
       "No scored matches for this team at this event.",
       "No upcoming qualification matches scheduled for this team.",
     ]);
-    expect(text(card("USMILIVE").querySelector(".event-stats"))).toBe("Rank— Record— npOPR—");
+    expect(text(card("USMILIVE").querySelector(".event-stats"))).toBe("Rank— Record— npOPR— Scout rating—");
   });
 
   it("drops a completed event's missing matches list", async () => {
     await loadSaved(routes({ USMIOLD: { opr: 10 } }));
     expect(text(card("USMIOLD").querySelector("summary"))).toBe("Matches (0)");
+  });
+
+  it("shows the event's scout rating next to its npOPR, or a dash", async () => {
+    await loadSaved(routes({ USMIOLD: { ...RESULTS.USMIOLD, rating: 48.5 }, USMIPAST: { ...RESULTS.USMIPAST, rating: null } }));
+    expect(text(card("USMIOLD").querySelector(".event-stats"))).toBe("Rank2/24 Record3-1-0 npOPR40.03rd at event Scout rating48.5");
+    expect(text(card("USMIPAST").querySelector(".event-stats"))).toBe("Rank1/? Record4-1-1 npOPR60.01st at event Scout rating—");
+  });
+
+  it("shows each upcoming row's rating line under its npOPR prediction", async () => {
+    const rated = [
+      { ...RESULTS.USMILIVE.upcomingMatches[0], predictedRed: 50, predictedBlue: 40, ratingRed: 52.1, ratingBlue: 41.3 },
+      { ...RESULTS.USMILIVE.upcomingMatches[1], predictedRed: 50, predictedBlue: 40, ratingRed: null, ratingBlue: 41.3 },
+    ];
+    await loadSaved(routes({ USMILIVE: { ...RESULTS.USMILIVE, upcomingMatches: rated } }));
+    const rows = [...card("USMILIVE").querySelectorAll('button.match[data-list="upcoming"]')];
+    const lines = (b) => [...b.querySelectorAll(".match-score .score-line")].map(text);
+    expect(lines(rows[0])).toEqual(["pred. 50.0-40.0", "rating 52.1-41.3"]);
+    expect(rows[0].querySelector(".match-score").innerHTML).toContain("52.1-<b>41.3</b>");
+    expect(lines(rows[1])).toEqual(["pred. 50.0-40.0", "rating —"]);
+    expect(rows[1].querySelector(".match-score").innerHTML).toContain("<b>50.0</b>-40.0");
+    expect(rows[0].title).toBe("Predicted scores from npOPRs and from alliance-scout ratings at this event. Open in alliance builder");
   });
 });

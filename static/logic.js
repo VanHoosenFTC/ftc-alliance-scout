@@ -277,8 +277,8 @@ export function matchTeams(m, teamNumber) {
 
 // Predicted alliance scores and margin, as formatted strings; needs every slot ready with an OPR.
 // Sums the OPRs as shown (one decimal), so the scores add up on screen; a negative OPR counts as 0.
-export function predictedScores(slots) {
-  const sum = (a, b) => fmtNum(contribution(a.opr) + contribution(b.opr));
+export function predictedScores(slots, key = "opr") {
+  const sum = (a, b) => fmtNum(contribution(a[key]) + contribution(b[key]));
   const red = sum(slots[0], slots[1]), blue = sum(slots[2], slots[3]);
   return { red, blue, margin: fmtNum(Math.abs(Number(red) - Number(blue))) };
 }

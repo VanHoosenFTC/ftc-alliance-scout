@@ -258,6 +258,9 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .prediction-bar .seg.red { background: var(--red); }
 .prediction-bar .seg.blue { background: var(--blue); }
 .prediction-verdict { margin-top: 8px; font-size: 18px; font-weight: 700; }
+.prediction + .prediction { margin-top: 12px; }
+.prediction-title { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin: 0 0 6px; }
+.score-line { display: block; }
 
 .spinner {
   width: 32px; height: 32px; margin: 0 auto 12px; border-radius: 50%;
@@ -284,6 +287,10 @@ button.primary:disabled { opacity: .6; cursor: default; }
   .match-row .match { grid-template-rows: auto minmax(30px, auto); }
   .match-row .match-score, .match-row .match-result, .match-row .match-open { grid-row: 1; }
   .match-watch { position: absolute; right: 10px; bottom: 6px; min-height: 24px; padding: 2px 8px; }
+  /* the longer "(rating)" scores stay side by side, like the npOPR block's; a label wraps before its score does */
+  #alliance-rating-prediction .prediction-scores { gap: 12px; }
+  #alliance-rating-prediction .score .k { font-size: 11px; letter-spacing: 0; }
+  #alliance-rating-prediction .score { flex: 1 1 0; min-width: 0; }
   .history-table { font-size: 13px; }
   .history-table th, .history-table td { padding: 6px 4px; }
   .history-table thead th { font-size: 11px; letter-spacing: 0; }
