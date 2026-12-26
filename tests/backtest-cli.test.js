@@ -134,6 +134,28 @@ describe("cachedGetter", () => {
     expect(fs.writeFile).not.toHaveBeenCalled();
   });
 
+  it("reports a body that fails mid-read as a network error, writing nothing", async () => {
+    const fs = fakeFs();
+    const res = { ok: true, status: 200, text: vi.fn(async () => { throw new TypeError(`terminated ${TOKEN}`); }) };
+    const err = await cachedGetter({ fetch: vi.fn(async () => res), fs, dir: "c", vars: VARS })("2026/events", "e.json")
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(BacktestError);
+    expect(err.message).toBe("Request failed: 2026/events (network error)");
+    expect(fs.writeFile).not.toHaveBeenCalled();
+  });
+
+  it("caches nothing for a 200 that isn't JSON, so the next run fetches again", async () => {
+    const fs = fakeFs();
+    const fetch = vi.fn(async () => new Response("<html>maintenance</html>", { status: 200 }));
+    const get = cachedGetter({ fetch, fs, dir: "c", vars: VARS });
+    await expect(get("2026/events", "e.json"))
+      .rejects.toThrow(new BacktestError("Request failed: 2026/events (HTTP 200, body is not JSON)"));
+    expect(fs.writeFile).not.toHaveBeenCalled();
+    expect(fs.mkdir).not.toHaveBeenCalled();
+    await expect(get("2026/events", "e.json")).rejects.toThrow(BacktestError);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("rethrows a cache read error other than a missing file", async () => {
     const get = cachedGetter({ fetch: vi.fn(), fs: fakeFs(new Map(), { failRead: "x.json" }), dir: "c", vars: VARS });
     await expect(get("p", "x.json")).rejects.toThrow("denied");

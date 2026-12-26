@@ -74,20 +74,27 @@ export function cachedGetter({ fetch, fs, dir, vars, onFetch = () => {} }) {
       throw new BacktestError("FTC API credentials are missing: set FTC_API_USERNAME and FTC_API_TOKEN in .dev.vars");
     }
     let res;
+    let text;
     try {
       res = await fetch(`${API_BASE}/${path}`, { headers: { Authorization: auth, Accept: "application/json" } });
+      if (res.ok) text = await res.text(); // a connection dropped mid-body rejects here
     } catch {
       throw new BacktestError(`Request failed: ${path} (network error)`);
     }
     if (!res.ok) throw new BacktestError(`Request failed: ${path} (HTTP ${res.status})`);
-    const text = await res.text();
+    let body;
+    try {
+      body = JSON.parse(text); // only a parseable body is cached, so a bad one is refetched next run
+    } catch {
+      throw new BacktestError(`Request failed: ${path} (HTTP ${res.status}, body is not JSON)`);
+    }
     if (!made) {
       await fs.mkdir(dir, { recursive: true });
       made = true;
     }
     await fs.writeFile(file, text);
     onFetch(name);
-    return JSON.parse(text);
+    return body;
   };
 }
 
