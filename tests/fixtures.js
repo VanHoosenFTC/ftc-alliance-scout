@@ -68,12 +68,13 @@ export function matchScore(matchNumber, [redAuto, redTeleop], [blueAuto, blueTel
  */
 export function fakeApi({
   rankings, rankingsError, scores, scoresError, schedule, scheduleError, teams, events, matches, videos = null,
-  streams = {},
+  streams = {}, awards,
 } = {}) {
   const api = vi.fn(async (path) => {
     if (path.endsWith("/teams")) return { teams: teams ?? [{ teamNumber: 1, nameShort: "Bots" }] };
     if (path.endsWith("/events")) return { events: events ?? [EVENT_FUTURE, EVENT_PAST] };
     if (path.includes("/matches/")) return { matches: matches ?? MATCHES };
+    if (path.includes("/awards/")) return awards === undefined ? { awards: [] } : awards;
     if (path.includes("/rankings/")) {
       if (rankingsError) throw rankingsError;
       return {

@@ -4,7 +4,7 @@
 import { adminPage, safeEqual } from "./admin.js";
 import { ApiError, config, createClient } from "./ftc.js";
 import { oprHistory, refreshOprRanks, seasonOprRank, seasonWalk } from "./opr.js";
-import { seasonRating, teamEvent, teamInfo, teamSummary } from "./summary.js";
+import { seasonRating, teamAwards, teamEvent, teamInfo, teamSummary } from "./summary.js";
 import { refreshTeamList, searchTeams } from "./teams.js";
 import { refreshToaMap } from "./toa.js";
 
@@ -29,6 +29,7 @@ const ROUTES = [
   ["/api/team/:n", /^\/api\/team\/(\d+)$/],
   ["/api/team/:n/summary", /^\/api\/team\/(\d+)\/summary$/],
   ["/api/team/:n/history", /^\/api\/team\/(\d+)\/history$/],
+  ["/api/team/:n/awards", /^\/api\/team\/(\d+)\/awards$/],
   // Any non-empty segment, so that a bad event code reaches validation in handle()
   ["/api/team/:n/event/:code", /^\/api\/team\/(\d+)\/event\/([^/]+)$/],
 ];
@@ -89,6 +90,7 @@ async function handle(url, env, ctx, calls, route, team, code) {
       seasonOprRank(env.TEAM_LIST, season, team), seasonRating(seasonWalk(env.TEAM_LIST, season), team)]);
     return json(200, { ...summary, oprRank, rating });
   }
+  if (route === "/api/team/:n/awards") return json(200, await teamAwards(api, season, team));
   if (route === "/api/team/:n/event/:code") {
     // the walk read runs alongside the FTC calls; the event's rating waits for it
     return json(200, await teamEvent(api, season, team, code, undefined, seasonWalk(env.TEAM_LIST, season)));

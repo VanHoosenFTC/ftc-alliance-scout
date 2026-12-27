@@ -3,7 +3,7 @@ import { API_BASE, ApiError, createClient } from "../src/ftc.js";
 import {
   RECORDING_GAP_THRESHOLD, STREAM_MAX_RESOLVE, WATCH_LEAD_IN, allianceTeams, computeOpr, divisionName, eventStatus,
   eventSummary, eventVideos, eventYoutubeIds, fimavUrl, isMichigan, isScored, matchInstant, npQualAlliances, parseDate,
-  parseDuration, seasonRating, solveLinear, streamSpans, teamEvent, teamInfo, teamSummary, todayUtc, watchUrl,
+  parseDuration, seasonRating, solveLinear, streamSpans, teamAwards, teamEvent, teamInfo, teamSummary, todayUtc, watchUrl,
   youtubeId,
 } from "../src/summary.js";
 import { fieldAverage, ratedOpr, teamPrior } from "../src/rating.js";
@@ -636,6 +636,67 @@ describe("teamEvent", () => {
     expect(api).toHaveBeenCalledTimes(1);
     const empty = vi.fn(async () => ({}));
     await expect(teamEvent(empty, 2026, 1, "USMIQ1")).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe("teamAwards", () => {
+  const award = (name, eventCode, extra = {}) => ({ awardId: 7, eventCode, name, series: 1, teamNumber: 1,
+    schoolName: "Secret High", fullTeamName: "Full Bots", person: "Student Name", ...extra });
+  const LATER = { ...EVENT_PAST, code: "USMICMP", name: "State Championship", dateStart: "2027-03-01T00:00:00" };
+
+  it("calls the awards path and the summary's events call, and keeps only the four fields", async () => {
+    const api = fakeApi({ awards: { awards: [award("  Inspire Award 2nd Place ", "USMIQ1", { series: 2 })] } });
+    const r = await teamAwards(api, 2026, 1);
+    expect(api.mock.calls).toEqual([["2026/awards/1"], ["2026/events", { teamNumber: 1 }]]);
+    expect(r).toEqual({ season: 2026, team: 1, awards: [
+      { name: "Inspire Award 2nd Place", series: 2, eventCode: "USMIQ1", eventName: "Past Qualifier" }] });
+    expect(Object.keys(r.awards[0]).sort()).toEqual(["eventCode", "eventName", "name", "series"]);
+    expect(JSON.stringify(r)).not.toMatch(/Student|Secret|Full Bots|awardId|teamNumber/);
+  });
+
+  it("matches codes ignoring case, sorts newest first with unmatched last and keeps ties in API order", async () => {
+    const awards = [
+      award("Unknown Award", "nope"),
+      award("Design Award", "usmiq1"),
+      award("Think Award", "USMIQ1"),
+      award("No Code Award", 5),
+      award("Inspire Award", "usmicmp"),
+      award("Undated Award", "UNDATED"),
+    ];
+    const events = [EVENT_PAST, LATER, { code: "UNDATED", name: "Undated Event" }];
+    const r = await teamAwards(fakeApi({ awards: { awards }, events }), 2026, 1);
+    expect(r.awards.map((a) => [a.name, a.eventCode, a.eventName])).toEqual([
+      ["Inspire Award", "usmicmp", "State Championship"],
+      ["Design Award", "usmiq1", "Past Qualifier"],
+      ["Think Award", "USMIQ1", "Past Qualifier"],
+      ["Unknown Award", "nope", null],
+      ["No Code Award", null, null],
+      ["Undated Award", "UNDATED", "Undated Event"],
+    ]);
+  });
+
+  it("drops awards without a name and gives series null unless a finite number", async () => {
+    const awards = [null, award("", "USMIQ1"), award("   ", "USMIQ1"), award(3, "USMIQ1"),
+      award("Judges Award", "USMIQ1", { series: "2" }), award("Control Award", "USMIQ1", { series: NaN })];
+    const r = await teamAwards(fakeApi({ awards: { awards } }), 2026, 1);
+    expect(r.awards).toEqual([
+      { name: "Judges Award", series: null, eventCode: "USMIQ1", eventName: "Past Qualifier" },
+      { name: "Control Award", series: null, eventCode: "USMIQ1", eventName: "Past Qualifier" },
+    ]);
+  });
+
+  it("a missing or non-array awards list, or a missing events list, gives what it can", async () => {
+    for (const awards of [{}, { awards: null }, { awards: "x" }, { awards: [] }]) {
+      expect((await teamAwards(fakeApi({ awards }), 2026, 1)).awards).toEqual([]);
+    }
+    const api = vi.fn(async (path) => (path.includes("/awards/") ? { awards: [award("Think Award", "USMIQ1")] } : {}));
+    expect((await teamAwards(api, 2026, 1)).awards).toEqual([
+      { name: "Think Award", series: 1, eventCode: "USMIQ1", eventName: null }]);
+  });
+
+  it("an FTC error from either call propagates", async () => {
+    const api = vi.fn(async () => { throw new ApiError(500, "boom"); });
+    await expect(teamAwards(api, 2026, 1)).rejects.toMatchObject({ status: 500 });
   });
 });
 
