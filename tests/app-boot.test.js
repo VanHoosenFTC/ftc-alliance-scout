@@ -45,7 +45,8 @@ describe("boot and the season picker", () => {
       storage: { "ftcScout.team": "25819" },
     });
     expect(visible("view-home")).toBe(true);
-    expect(fetched(fetch)).toEqual(["/api/config", `/api/team/25819/summary${S}`, `/api/team/25819/event/USMIPAST${S}`]);
+    expect(fetched(fetch)).toEqual(["/api/config", `/api/team/25819/summary${S}`, `/api/team/25819/awards${S}`,
+      `/api/team/25819/event/USMIPAST${S}`]);
   });
 
   it("leaves the select hidden when /api/config fails, and sends no season", async () => {
@@ -55,7 +56,8 @@ describe("boot and the season picker", () => {
     });
     expect($("season-select").hidden).toBe(true);
     expect(visible("view-home")).toBe(true);
-    expect(fetched(fetch)).toEqual(["/api/config", "/api/team/25819/summary", "/api/team/25819/event/USMIPAST"]);
+    expect(fetched(fetch)).toEqual(["/api/config", "/api/team/25819/summary", "/api/team/25819/awards",
+      "/api/team/25819/event/USMIPAST"]);
   });
 
   it("changing the season saves it and reloads the team page", async () => {
@@ -64,7 +66,8 @@ describe("boot and the season picker", () => {
     changeSeason(2025);
     await flush();
     expect(localStorage.getItem("ftcScout.season")).toBe("2025");
-    expect(fetched(fetch).slice(3)).toEqual(["/api/team/25819/summary?season=2025", "/api/team/25819/event/USMIPAST?season=2025"]);
+    expect(fetched(fetch).slice(4)).toEqual(["/api/team/25819/summary?season=2025", "/api/team/25819/awards?season=2025",
+      "/api/team/25819/event/USMIPAST?season=2025"]);
     expect(visible("view-home")).toBe(true);
   });
 
@@ -147,7 +150,7 @@ describe("nav", () => {
     expect($("nav-alliance").getAttribute("aria-current")).toBe("page");
     click($("nav-team"));
     expect(visible("view-home")).toBe(true);
-    expect(fetched(fetch)).toHaveLength(3);
+    expect(fetched(fetch)).toHaveLength(4);
   });
 
   it("My team shows the loaded page when /api/config failed", async () => {
@@ -158,7 +161,7 @@ describe("nav", () => {
     click($("nav-alliance"));
     click($("nav-team"));
     expect(visible("view-home")).toBe(true);
-    expect(fetched(fetch)).toHaveLength(3);
+    expect(fetched(fetch)).toHaveLength(4);
   });
 
   it("My team reloads when the saved team or the season changed", async () => {
@@ -167,13 +170,13 @@ describe("nav", () => {
     localStorage.setItem("ftcScout.team", "111");
     click($("nav-team"));
     await flush();
-    expect(fetched(fetch)[3]).toBe(`/api/team/111/summary${S}`);
+    expect(fetched(fetch)[4]).toBe(`/api/team/111/summary${S}`);
     click($("nav-alliance"));
     changeSeason(2025);
     await flush();
     click($("nav-team"));
     await flush();
-    expect(fetched(fetch).at(-1)).toBe("/api/team/111/summary?season=2025");
+    expect(fetched(fetch).at(-1)).toBe("/api/team/111/awards?season=2025");
   });
 
   it("Retry does nothing before any load", async () => {

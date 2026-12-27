@@ -143,6 +143,14 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .event-stats .v { font-weight: 700; font-size: 17px; }
 .event-load { font-size: 13px; }
 .event-load.error { color: var(--red-text); }
+.awards {
+  list-style: none; margin: 0; padding: 4px 16px; background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.award { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; padding: 8px 0; }
+.award + .award { border-top: 1px solid var(--border); }
+.award-name { font-weight: 650; }
+.award-event { font-size: 13px; color: var(--muted); }
 .pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; margin-left: 6px; vertical-align: 2px; }
 .pill.live { background: var(--red); color: #fff; }
 .pill.upcoming { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
