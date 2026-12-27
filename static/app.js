@@ -243,6 +243,7 @@ async function loadHome(num) {
   data.events.filter(hasEventData).forEach((ev) => (ev.load = "loading"));
   renderHome(data);
   show("view-home");
+  loadAwards(num, token);
   // Every live and completed event at once, each in its own request
   data.events.filter(hasEventData).forEach(async (ev) => {
     try {
@@ -257,6 +258,29 @@ async function loadHome(num) {
     if (card) card.outerHTML = eventCard(ev);
     renderSeason(data);
   });
+}
+
+// The Awards section, filled on its own once the summary has rendered; a failure stays inside the section.
+async function loadAwards(num, token) {
+  let html, count = null;
+  try {
+    const { awards } = await api(teamPath(`/api/team/${num}/awards`));
+    if (token !== homeToken) return;
+    count = awards.length;
+    html = awards.length ? `<ul class="awards">${awards.map(awardItem).join("")}</ul>`
+      : '<div class="empty">No awards this season.</div>';
+  } catch (err) {
+    if (token !== homeToken) return;
+    html = `<div class="event-load error">${esc(err.message)}</div>`;
+  }
+  $("home-awards").innerHTML = html;
+  if (count !== null) $("home-awards-title").innerHTML = `Awards <span class="count">${count}</span>`;
+}
+
+function awardItem(a) {
+  const where = a.eventName ?? a.eventCode;
+  return `<li class="award"><span class="award-name">${esc(a.name)}</span>${
+    where ? `<span class="award-event">${esc(where)}</span>` : ""}</li>`;
 }
 
 function eventCard(ev) {
@@ -443,6 +467,8 @@ ${r ? `      <div class="opr-rank">npOPR rank #${esc(fmtInt(r.rank))} of ${esc(f
     </div>
     <h2 class="section-title">npOPR by event</h2>
     <div id="opr-chart-slot">${oprChart(d.events, t.number, window.innerWidth)}</div>
+    <h2 class="section-title" id="home-awards-title">Awards</h2>
+    <div id="home-awards"><div class="event-load muted">Loading awards…</div></div>
 ${live.length ? `
     <h2 class="section-title">Live events <span class="count">${live.length}</span></h2>
     ${eventList(live, "")}

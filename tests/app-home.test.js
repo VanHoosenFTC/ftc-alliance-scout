@@ -55,7 +55,7 @@ describe("team view", () => {
     const r = routes(Object.fromEntries(Object.entries(held).map(([k, d]) => [k, d.promise])));
     const fetch = await loadSaved(r);
     expect(fetched(fetch)).toEqual([
-      "/api/config", `/api/team/25819/summary${S}`,
+      "/api/config", `/api/team/25819/summary${S}`, `/api/team/25819/awards${S}`,
       `/api/team/25819/event/USMIOLD${S}`, `/api/team/25819/event/USMIPAST${S}`, `/api/team/25819/event/USMILIVE${S}`,
     ]);
     expect(visible("view-home")).toBe(true);
@@ -93,16 +93,16 @@ describe("team view", () => {
 
   it("shows the live, upcoming and past sections, past newest first", async () => {
     await loadSaved(routes());
-    expect(sections()).toEqual(["npOPR by event", "Live events 1", "Upcoming events 1", "Past events 2"]);
+    expect(sections()).toEqual(["npOPR by event", "Awards 0", "Live events 1", "Upcoming events 1", "Past events 2"]);
     const past = [...document.querySelectorAll(".events")][2];
     expect([...past.querySelectorAll(".event")].map((e) => e.dataset.event)).toEqual(["USMIPAST", "USMIOLD"]);
   });
 
   it("shows the empty texts and no live section with no events", async () => {
     await loadSaved({ "/api/config": CONFIG, ...teamRoutes(25819, [], { team: { name: null } }) });
-    expect(sections()).toEqual(["npOPR by event", "Upcoming events 0", "Past events 0"]);
+    expect(sections()).toEqual(["npOPR by event", "Awards 0", "Upcoming events 0", "Past events 0"]);
     expect([...document.querySelectorAll("#home-content .empty")].map(text)).toEqual([
-      "No npOPR data yet this season.", "No upcoming events registered.", "No events played yet this season.",
+      "No npOPR data yet this season.", "No awards this season.", "No upcoming events registered.", "No events played yet this season.",
     ]);
     expect(text(document.querySelector(".team-header"))).toBe("25819");
     expect(text(document.querySelector(".team-meta"))).toBe("");
@@ -191,7 +191,7 @@ describe("team view", () => {
     click($("retry"));
     await flush();
     expect(visible("view-home")).toBe(true);
-    expect(fetched(fetch)).toHaveLength(3);
+    expect(fetched(fetch)).toHaveLength(4);
   });
 
   it("shows a 404 as no season for this team, without Retry", async () => {

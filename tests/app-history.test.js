@@ -115,7 +115,8 @@ describe("OPR history view", () => {
     expect(fetched(fetch)).toHaveLength(before);
     click($("history-back"));
     await flush();
-    expect(fetched(fetch).at(-1)).toBe("/api/team/25819/summary?season=2025");
+    expect(fetched(fetch).slice(-2)).toEqual(["/api/team/25819/summary?season=2025",
+      "/api/team/25819/awards?season=2025"]);
     expect(visible("view-home")).toBe(true);
   });
 
@@ -128,7 +129,7 @@ describe("OPR history view", () => {
     await flush();
     click($("history-back"));
     expect(visible("view-home")).toBe(true);
-    expect(fetched(fetch)).toHaveLength(3);
+    expect(fetched(fetch)).toHaveLength(4);
   });
 
   it("redraws the chart on resize only while the view shows", async () => {

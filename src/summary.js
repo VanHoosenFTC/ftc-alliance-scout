@@ -598,3 +598,28 @@ export async function teamEvent(api, season, team, code, today = todayUtc(), wal
   if (!ev) throw new ApiError(404, `Team ${team} is not listed at event ${code} in the ${season} season.`);
   return eventSummary(api, season, ev, team, today, walk);
 }
+
+/**
+ * The team's awards in the season, trimmed to { name, series, eventCode, eventName } (never `person` or any other
+ * field), newest event first. Event names and dates come from the team's own event list (the summary's call and
+ * cache key); awards with no matching event or date go last, and ties keep the API's order.
+ */
+export async function teamAwards(api, season, team) {
+  const [awardData, eventData] = await Promise.all([api(`${season}/awards/${team}`),
+    api(`${season}/events`, { teamNumber: team })]);
+  const events = eventData.events || [];
+  const raw = Array.isArray(awardData.awards) ? awardData.awards : [];
+  const entries = [];
+  for (const a of raw) {
+    const name = typeof a?.name === "string" ? a.name.trim() : "";
+    if (!name) continue;
+    const eventCode = typeof a.eventCode === "string" ? a.eventCode : null;
+    const ev = eventCode === null ? undefined
+      : events.find((e) => String(e.code).toUpperCase() === eventCode.toUpperCase());
+    const series = Number.isFinite(a.series) ? a.series : null;
+    entries.push({ award: { name, series, eventCode, eventName: ev ? get(ev, "name") : null },
+      date: (ev && ev.dateStart) || "" });
+  }
+  entries.sort((x, y) => (x.date === y.date ? 0 : !x.date ? 1 : !y.date ? -1 : x.date > y.date ? -1 : 1));
+  return { season, team, awards: entries.map((e) => e.award) };
+}

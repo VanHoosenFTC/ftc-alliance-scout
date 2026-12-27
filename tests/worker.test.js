@@ -284,6 +284,57 @@ describe("handler", () => {
   });
 });
 
+describe("awards route", () => {
+  it("returns the trimmed awards from the awards and events calls, logged under its route", async () => {
+    const awards = [{ awardId: 1, eventCode: "usmiq1", name: "Design Award", series: 1, teamNumber: 1,
+      schoolName: "Secret High", fullTeamName: "Full Bots", person: "Student Name" }];
+    const fetch = serveUpstream(fakeApi({ awards: { awards } }));
+    const { status, body } = await get("/api/team/1/awards?season=2025");
+    expect(status).toBe(200);
+    expect(JSON.parse(body)).toEqual({ season: 2025, team: 1,
+      awards: [{ name: "Design Award", series: 1, eventCode: "usmiq1", eventName: "Past Qualifier" }] });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${API_BASE}/2025/awards/1`,
+      `${API_BASE}/2025/events?teamNumber=1`]);
+    const [line] = logLines();
+    expect(line).toMatchObject({ route: "/api/team/:n/awards", team: 1, event: null, status: 200 });
+    expect(line.ftc.map((c) => c.path)).toEqual(["2025/awards/1", "2025/events?teamNumber=1"]);
+  });
+
+  it("shares the summary's events cache entry, costs at most 6 subrequests and reads no KV", async () => {
+    serveUpstream(fakeApi());
+    const kv = new FakeKV();
+    await get("/api/team/1/summary", env({ TEAM_LIST: kv }));
+    const reads = kv.reads.length;
+    logLines();
+    const match = vi.spyOn(caches.default, "match");
+    const put = vi.spyOn(caches.default, "put");
+    const { status, body } = await get("/api/team/1/awards", env({ TEAM_LIST: kv }));
+    expect(status).toBe(200);
+    expect(JSON.parse(body)).toEqual({ season: 2026, team: 1, awards: [] });
+    const [line] = logLines();
+    expect(line.ftc.map((c) => [c.path, c.cache])).toEqual([["2026/awards/1", "miss"],
+      ["2026/events?teamNumber=1", "hit"]]);
+    expect(match.mock.calls.length + put.mock.calls.length + 1).toBeLessThanOrEqual(6);
+    expect([kv.reads.length, kv.writes]).toEqual([reads, []]);
+  });
+
+  it("validates the season before any call and passes an FTC error status through", async () => {
+    const fetch = noUpstream();
+    for (const path of ["/api/team/1/awards?season=1999", "/api/team/1/awards?season=abc"]) {
+      const { status } = await get(path);
+      expect(status).toBe(400);
+    }
+    expect(JSON.parse((await get("/api/team/1/awards?season=1999")).body)).toEqual(
+      { error: "Unsupported season: must be one of 2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019." });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(logLines().map((l) => l.route)).toEqual(Array(3).fill("/api/team/:n/awards"));
+    serveUpstream(() => { throw new ApiError(500, "boom"); });
+    const { status, body } = await get("/api/team/1/awards");
+    expect(status).toBe(500);
+    expect(JSON.parse(body)).toHaveProperty("error");
+  });
+});
+
 describe("event route", () => {
   const today = new Date().toISOString().slice(0, 10);
   const EVENT_LIVE = { ...EVENT_PAST, code: "USMILIVE", dateStart: `${today}T00:00:00`,
