@@ -13,14 +13,18 @@ const $ = (id) => document.getElementById(id);
 const savedTeam = () => parseInt(localStorage.getItem(STORAGE_KEY), 10);
 const views = ["view-select", "view-home", "view-alliance", "view-history", "view-loading", "view-error"];
 let lastAction = null;
+// The views that show one team, where "My team" is current only for the saved team.
+const TEAM_VIEWS = ["view-home", "view-history", "view-error"];
 
 function show(view) {
   views.forEach((v) => ($(v).hidden = v !== view));
   $("change-team").hidden = view !== "view-home";
   $("main-nav").hidden = view === "view-loading" || view === "view-error";
-  // "My team" is current on the team view only while it shows the saved team
+  // "My team" is current on a team's page, history or error view only while that team is the saved one; the error
+  // view compares the team being loaded, since lastSummary is still the previous team there
+  const shown = view === "view-error" ? homeNum : lastSummary?.team.number;
   const active = view === "view-alliance" ? "nav-alliance"
-    : view !== "view-home" || lastSummary?.team.number === savedTeam() ? "nav-team" : null;
+    : !TEAM_VIEWS.includes(view) || shown === savedTeam() ? "nav-team" : null;
   ["nav-team", "nav-alliance"].forEach((id) => {
     if (id === active) $(id).setAttribute("aria-current", "page");
     else $(id).removeAttribute("aria-current");

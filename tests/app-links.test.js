@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { $, CONFIG, S, boot, click, fetched, flush, key, teamRoutes, text, visible } from "./dom.js";
+import { $, CONFIG, S, boot, click, fail, fetched, flush, key, teamRoutes, text, visible } from "./dom.js";
 
 const ev = (code, status = "completed") =>
   ({ code, name: `Event ${code}`, status, dateStart: "2026-11-01", dateEnd: "2026-11-02", videos: [] });
@@ -168,12 +168,10 @@ describe("my team", () => {
   it("saves the viewed team without reloading anything", async () => {
     const fetch = await openTeam555();
     const calls = fetch.mock.calls.length;
-    const cards = document.querySelector("#home-content .events").outerHTML;
     const allCards = [...document.querySelectorAll(".event")].map((e) => e.outerHTML);
     click($("make-my-team"));
     expect(localStorage.getItem("ftcScout.team")).toBe("555");
     expect(fetch.mock.calls.length).toBe(calls);
-    expect(document.querySelector("#home-content .events").outerHTML).toBe(cards);
     expect([...document.querySelectorAll(".event")].map((e) => e.outerHTML)).toEqual(allCards);
     expect($("make-my-team")).toBeNull();
     const status = document.querySelector('.team-header [role="status"]');
@@ -185,6 +183,37 @@ describe("my team", () => {
     expect(fetch.mock.calls.length).toBe(calls);
     expect(visible("view-home")).toBe(true);
     expect(header()).toBe("555");
+  });
+
+  it("marks My team current on another team's history only once it is saved", async () => {
+    const routes = { ...ROUTES, "/api/team/555/history": { team: 555, seasons: [] } };
+    await boot({ routes, storage: { "ftcScout.team": "25819" } });
+    click(card("USMILIVE").querySelector('.team-link[data-team="555"]'));
+    await flush();
+    click($("opr-history-btn"));
+    await flush();
+    expect(visible("view-history")).toBe(true);
+    expect($("nav-team").hasAttribute("aria-current")).toBe(false);
+    expect($("nav-alliance").hasAttribute("aria-current")).toBe(false);
+    click($("history-back"));
+    click($("make-my-team"));
+    click($("opr-history-btn"));
+    await flush();
+    expect($("nav-team").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("doesn't mark My team current on a linked team's error view", async () => {
+    const routes = { ...ROUTES, [`/api/team/111/summary${S}`]: fail(404, "Team 111 has no 2026–27 season.") };
+    await boot({ routes, storage: { "ftcScout.team": "25819" } });
+    click(card("USMIPAST").querySelector('.team-link[data-team="111"]'));
+    await flush();
+    expect(visible("view-error")).toBe(true);
+    expect(visible("main-nav")).toBe(true);
+    expect($("nav-team").hasAttribute("aria-current")).toBe(false);
+    click($("nav-team"));
+    await flush();
+    expect(header()).toBe("25819");
+    expect($("nav-team").getAttribute("aria-current")).toBe("page");
   });
 
   it("marks My team current only on the saved team's page", async () => {

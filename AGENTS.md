@@ -508,9 +508,10 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   view's stats cards, `oprRank` shows as "npOPR rank #167 of 6,236 teams · top 3% · best npOPR 98.3"
   (numbers formatted with `toLocaleString("en-US")`), and nothing when it is `null`;
   `show(view)` hides it on the loading and error views and marks the active item
-  with `aria-current="page"`: "My team" on the team view only while it shows the saved
-  team (on another team's page neither item is current), and on the other views but
-  the builder. Below the rank line (or in its place when there is no
+  with `aria-current="page"`: on the team, History and error views "My team" is
+  current only while the team shown (on the error view, the team being loaded) is the
+  saved team, so on another team's page or history neither item is current; on the
+  picker it is "My team", and on the builder "Alliance builder". Below the rank line (or in its place when there is no
   rank) an "OPR history ›" link opens the History view (`view-history`) for
   `lastSummary.team`, with "← Back to team page". It fetches `/api/team/:n/history`
   only when opened (a loading line, then an inline error on failure; `historyToken`
