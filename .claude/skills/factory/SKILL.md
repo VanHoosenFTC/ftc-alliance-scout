@@ -27,8 +27,9 @@ worktree           → factory/<job-id> from origin/<base>
 spec-writer (opus) → spec.md
 builder (opus)     → commits; the first push opens a draft PR "Closes #<n>"
 gate (script)      → checks.sh; FAIL → builder gets the log, no reviewers spawned
+                     FLAGS: security adds the security reviewer; dependencies blocks auto-merge
 reviewers (routed) → parallel, WAIT FOR ALL; CHANGES → builder → gate → reviewers
-approver (opus)    → APPROVE: sync origin/<base>, gate, gh pr merge
+approver (opus)    → APPROVE: sync origin/<base>, gate, gh pr merge (dependencies flag → needs-human)
                      ESCALATE: PR ready, decision as PR comment, label factory:needs-human
 ```
 
@@ -117,17 +118,23 @@ gate's `round-<N-1>/checks.md`, the reviews in `round-<N-1>/`, or
   once with the refusal. If it refuses again, stop this job and tell the user.
 - `STATUS: BLOCKED`: `factory/bin/job advance <id> needs-human`.
 
-**gate.** Run `factory/bin/gate <id>`. It prints `GATE: PASS` or `GATE: FAIL`.
+**gate.** Run `factory/bin/gate <id>`. It prints `GATE: PASS` or `GATE: FAIL`,
+plus any flags it raised. `checks.md` has a `FLAGS:` header line and a
+`## Flags` section: `security` when the branch changes input-validation lines in
+`src/index.js`, `dependencies` when it changes a `package.json` dependency entry.
+Flags never fail the gate.
 
-- PASS: `factory/bin/job advance <id> review` and go to **review**.
+- PASS: `factory/bin/job advance <id> review` and go to **review**. With the
+  `security` flag it adds the `security` reviewer to `agents.reviewers` first,
+  so read the reviewers from `job.json` after advancing.
 - FAIL: `factory/bin/job advance <id> build`. If it refuses because this was the
   last round, `factory/bin/job advance <id> needs-human` instead. Otherwise
   resume the builder for the next round with
   `The gate failed: read round-<N-1>/checks.md and checks.log, fix it, push, and update build.md.`
   No reviewer runs on a failing build.
 
-**review.** Spawn every reviewer in `job.json` `agents.reviewers` **in one
-message**, so they run in parallel: `subagent_type` `reviewer-<r>`, model from
+**review.** Spawn every reviewer in `job.json` `agents.reviewers` (read after
+`job advance <id> review`, which may have added one) **in one message**, so they run in parallel: `subagent_type` `reviewer-<r>`, model from
 the same map, prompt `<header> Review round <N>.` plus the port for `ux` and
 `ui`. **WAIT FOR ALL.** Each time one finishes, run
 `factory/bin/job sync <id>` so the dashboard fills in. If its
@@ -148,7 +155,10 @@ finished:
 
 - `APPROVE`: `factory/bin/job merge <id>`. It syncs the branch with the base,
   runs the gate again, pushes, and merges the PR, ending in `merged`. If any
-  of that fails it moves the job to `needs-human` and says why.
+  of that fails it moves the job to `needs-human` and says why. A job whose
+  `checks.md` or `merge-checks.md` has `FLAGS: ... dependencies` never merges:
+  `job merge` sends it to `needs-human` with the changed entries, for a human
+  to review and merge.
 - `ESCALATE`: `factory/bin/job advance <id> needs-human`. It marks the PR ready,
   posts the decision on it and labels the issue `factory:needs-human`.
 

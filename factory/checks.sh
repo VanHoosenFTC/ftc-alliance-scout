@@ -65,6 +65,7 @@ if [ -f package.json ]; then
   trap 'rm -rf "$COV" ${TMP:-}' EXIT
   npx vitest run --coverage \
     --coverage.include='src/**' \
+    --coverage.include='static/**/*.js' \
     --coverage.reporter=json-summary \
     --coverage.reportsDirectory="$COV" \
     --coverage.thresholds.lines="$MIN_LINE" \
@@ -72,7 +73,7 @@ if [ -f package.json ]; then
     --coverage.thresholds.perFile
   echo "== coverage per file"
   # Vitest's own table hides fully covered files, so list every file here,
-  # and fail if any source file under src/ wasn't measured at all.
+  # and fail if any source file under src/ or static/ wasn't measured at all.
   node - "$COV/coverage-summary.json" "$MIN_LINE" "$MIN_BRANCH" <<'EOF'
 const fs = require("fs");
 const path = require("path");
@@ -87,13 +88,20 @@ for (const [name, c] of Object.entries(summary)) {
 console.log(`minimum per file: lines ${minLine}%, branches ${minBranch}%`);
 const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) =>
   d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]);
-const sources = walk("src").filter((f) => /\.(m?js|ts)$/.test(f));
+const sources = ["src", "static"].flatMap(walk).filter((f) => /\.(m?js|ts)$/.test(f));
 const missing = sources.filter((f) => !measured.has(f));
 if (missing.length) {
   console.error(`not measured by coverage: ${missing.join(", ")}`);
   process.exit(1);
 }
 EOF
+fi
+
+# ---- Factory scripts ----
+# Unit tests for factory/bin (stdlib unittest). No bytecode, so the checkout isn't touched.
+if [ -d factory/tests ]; then
+  echo "== factory tests"
+  PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s factory/tests -t factory/tests
 fi
 
 [ "$ran" = 1 ] || { echo "no backend found: neither server.py nor package.json"; exit 1; }
