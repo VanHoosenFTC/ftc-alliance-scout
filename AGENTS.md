@@ -436,7 +436,7 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   the DOM-free logic `app.js` imports with a relative path: `esc`, the formatters
   (`fmtRecord`, `fmtNum`, `fmtInt`, `fmtDates`, `seasonLabel`, `seasonOptionLabel`,
   `ordinal`), the `GAME_NAMES` table,
-  `isWebUrl`, `videoLinks`, `niceStep`, `seasonNumbers`, `leftOutNote`,
+  `teamLink(number, savedNumber)`, `isWebUrl`, `videoLinks`, `niceStep`, `seasonNumbers`, `leftOutNote`,
   `historyLabel`, `oprChart(events, teamNumber, width)`, `historyChart(d, width)`,
   `matchTeams(m, teamNumber)`, `predictedScores(slots, key)` (sums each alliance's
   floored `key`, `"opr"` by default), `allianceSum(slots, a,
@@ -470,16 +470,28 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   groups:
   "Completed" (scored match rows) and "Upcoming" (`upcomingMatches` rows with the
   predicted score, or "—", then a second line "rating R-B" from `ratingRed`/`ratingBlue`,
-  or "rating —" when either is `null`). Each match row shows an accent-coloured
-  "Alliance builder ›" chip at its right edge ("Builder ›" at 480px and below)
-  and a visually hidden "Open in alliance builder" for screen readers, and each
+  or "rating —" when either is `null`). Each match row is a plain `div.match` (no
+  control inside another): its partner and opponent numbers are team links, and an
+  accent-coloured "Alliance builder ›" chip at its right edge ("Builder ›" at 480px
+  and below) is a `button.match-open` named "Open <match name> in alliance builder",
+  the keyboard way to open the builder; a pointer click anywhere else on the row
+  (not on a team link or the Watch link) opens it too. Each
   "Matches" section with at least one row starts with a one-line tap hint in an
   accent-tinted callout. A completed match row whose `watchUrl` passes `isWebUrl`
   is wrapped in a `.match-row` with a "Watch" link (an `aria-hidden` play icon and the
-  text "Watch") beside the row's button (under its "Builder ›" chip at 480px and
+  text "Watch") beside the row (under its "Builder ›" chip at 480px and
   below, so the row keeps its height), never inside it, so it opens only the video
   in a new tab, with the `aria-label` "Watch <match name> video, opens in a new tab";
-  rows without one, and all upcoming rows, are the plain button. The header's
+  rows without one, and all upcoming rows, are the plain `div.match`. A team link
+  (`teamLink` in `logic.js`) is a `button.team-link` styled as link text with
+  `data-team` and the `aria-label` "Open team N"; activating one, in a match row or a
+  builder slot, calls `loadHome(N)` for the picked season and never changes
+  `ftcScout.team`. The saved team's link (read from localStorage when the row or slot
+  is drawn) gets `is-mine` (weight 800 and an underline) and the label "Open team N,
+  my team". On any other team's page, nothing saved included, the `.team-header` has a
+  "Make this my team" button (`#make-my-team`): it saves the viewed team under
+  `ftcScout.team`, changes nothing else on the page (no request or redraw), becomes a
+  `role="status"` "Saved as your team." and marks "My team" current. The header's
   season picker (`#season-select`, filled from `/api/config`'s `seasons`) labels each
   option with the year range and the game name ("2026–27 · BIOBUZZ", from
   `seasonOptionLabel` and the constant `GAME_NAMES` table in `logic.js`); a season with
@@ -496,7 +508,9 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   view's stats cards, `oprRank` shows as "npOPR rank #167 of 6,236 teams · top 3% · best npOPR 98.3"
   (numbers formatted with `toLocaleString("en-US")`), and nothing when it is `null`;
   `show(view)` hides it on the loading and error views and marks the active item
-  with `aria-current="page"`. Below the rank line (or in its place when there is no
+  with `aria-current="page"`: "My team" on the team view only while it shows the saved
+  team (on another team's page neither item is current), and on the other views but
+  the builder. Below the rank line (or in its place when there is no
   rank) an "OPR history ›" link opens the History view (`view-history`) for
   `lastSummary.team`, with "← Back to team page". It fetches `/api/team/:n/history`
   only when opened (a loading line, then an inline error on failure; `historyToken`
@@ -515,7 +529,8 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   (completed or upcoming), which prefills the match's red and blue teams with
   the viewed team in slot 1 of
   its own alliance and uses each team's npOPR at that event where it played it,
-  else its season latest. It has two Red and two Blue team slots, each loading
+  else its season latest. A ready slot shows its number as a bold team link, which
+  leaves the builder for that team's page. It has two Red and two Blue team slots, each loading
   the team's `/api/team/:n/summary` and then its live and completed events in
   parallel (`Promise.allSettled`; a failed event is left out, and the slot is ready
   once all have settled), with the season latest from `seasonNumbers` (and the
