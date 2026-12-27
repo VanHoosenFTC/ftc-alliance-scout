@@ -22,9 +22,9 @@ function show(view) {
   $("main-nav").hidden = view === "view-loading" || view === "view-error";
   // "My team" is current on a team's page, history or error view only while that team is the saved one; the error
   // view compares the team being loaded, since lastSummary is still the previous team there
-  const shown = view === "view-error" ? homeNum : lastSummary?.team.number;
+  const viewed = view === "view-error" ? homeNum : lastSummary?.team.number;
   const active = view === "view-alliance" ? "nav-alliance"
-    : !TEAM_VIEWS.includes(view) || shown === savedTeam() ? "nav-team" : null;
+    : !TEAM_VIEWS.includes(view) || viewed === savedTeam() ? "nav-team" : null;
   ["nav-team", "nav-alliance"].forEach((id) => {
     if (id === active) $(id).setAttribute("aria-current", "page");
     else $(id).removeAttribute("aria-current");
