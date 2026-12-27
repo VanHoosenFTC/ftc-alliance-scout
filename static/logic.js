@@ -48,6 +48,13 @@ export function ordinal(n) {
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
 }
 
+// A team number as a button that opens that team's page; the saved team's ("my team") is marked is-mine.
+export function teamLink(number, savedNumber) {
+  const mine = savedNumber != null && Number(number) === Number(savedNumber);
+  const label = `Open team ${number}${mine ? ", my team" : ""}`;
+  return `<button type="button" class="team-link${mine ? " is-mine" : ""}" data-team="${esc(number)}" aria-label="${esc(label)}">${esc(number)}</button>`;
+}
+
 // True for a string that parses as an http(s) URL: the only links an event card renders.
 export function isWebUrl(url) {
   try {

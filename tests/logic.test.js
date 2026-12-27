@@ -3,7 +3,7 @@ import {
   DEFENSE_RATIO, DEFENSE_TARGET_SHARE, HISTORY_MIN_COL, WEAK_AUTO_RATIO, allianceSum, contribution, esc, fmtDates,
   fmtInt, fmtNum, fmtRecord, historyChart, historyLabel, isWebUrl, leftOutNote, matchTeams, niceStep, oprChart, ordinal,
   GAME_NAMES, pct, predictedScores, quote, seasonLabel, seasonNumbers, seasonOptionLabel, shown, strategyNotes,
-  videoLinks,
+  teamLink, videoLinks,
 } from "../static/logic.js";
 
 const RED = { color: "red", name: "Red", slots: [0, 1] };
@@ -95,6 +95,30 @@ describe("formatters", () => {
     expect(contribution(4.04)).toBe(4);
     expect(quote(0)).toBe("about 0");
     expect(quote(2)).toBe("2.0");
+  });
+});
+
+describe("teamLink", () => {
+  it("renders a team number as a button that opens the team", () => {
+    expect(teamLink(555, 25819)).toBe(
+      '<button type="button" class="team-link" data-team="555" aria-label="Open team 555">555</button>');
+  });
+
+  it("marks the saved team, compared as numbers", () => {
+    expect(teamLink(555, 555)).toBe(
+      '<button type="button" class="team-link is-mine" data-team="555" aria-label="Open team 555, my team">555</button>');
+    expect(teamLink("555", 555)).toContain('class="team-link is-mine"');
+  });
+
+  it("marks nothing with no saved team", () => {
+    expect(teamLink(555, null)).not.toContain("is-mine");
+    expect(teamLink(555, NaN)).not.toContain("is-mine");
+    expect(teamLink(0, null)).not.toContain("is-mine");
+  });
+
+  it("escapes every value", () => {
+    expect(teamLink('1"<b>', null)).toBe(
+      '<button type="button" class="team-link" data-team="1&quot;&lt;b&gt;" aria-label="Open team 1&quot;&lt;b&gt;">1&quot;&lt;b&gt;</button>');
   });
 });
 
