@@ -355,6 +355,19 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   or client. A season with no rank (missing key, team or binding, or a failed read)
   has every field but `season` `null`, and the route is still 200, including without
   FTC credentials. `?season=` is validated like every route but otherwise ignored.
+  `/api/team/:n/awards` (`teamAwards` in `summary.js`) returns `{ season, team, awards }`
+  for the selected season: it calls `{season}/awards/{team}` and the team's
+  `{season}/events?teamNumber=n` list (the summary's call and cache key, so usually a hit
+  after the summary) in parallel, both with the default `CACHE_TTL`, so at most 6
+  subrequests and no KV read or write, TOA or YouTube call. Each award is trimmed to
+  exactly `{ name, series, eventCode, eventName }`: `name` trimmed (an award without a
+  non-empty name is dropped), `series` when a finite number else `null`, `eventCode` when a
+  string else `null`, and `eventName` the `name` of the team's event whose `code` matches,
+  ignoring case, else `null`. Nothing else is passed through, and never `person` (a
+  student's name). A missing or non-array `awards` gives `[]`. Awards are sorted newest
+  first by the matched event's `dateStart`, those with no matched event or date last, ties
+  in the API's order. An FTC error from either call keeps its status. The summary and
+  event routes are unchanged.
 - `wrangler.toml`: the Worker config. Workers static assets serve `static/` with a
   single-page-app fallback; only `/api/*` (and `/__scheduled`, so
   `--test-scheduled` can reach the cron handler) runs the Worker first. `[vars]` holds
@@ -461,12 +474,19 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   `rating`, with the sub-line "Alliance-scout rating: npOPR pulled toward past
   events, not npOPR", and each loaded live or completed event card adds a "Scout
   rating" figure (its `rating`) after npOPR; a `null` rating shows "—". The team view shows an inline-SVG
-  "npOPR by event" chart with each point's npOPR labelled, then "Live events" (only
+  "npOPR by event" chart with each point's npOPR labelled, then an "Awards" section, then "Live events" (only
   when an event is live), "Upcoming events" and "Past events" (completed only,
   newest first). Past and live event cards show one "Watch video" link per
   `videos` URL in the card header ("Watch video 1", "Watch video 2" when several),
   re-checked as http(s) in the browser, opening in a new tab, with an `aria-label`
-  naming the event and "opens in a new tab". A live event card's matches are open, in two
+  naming the event and "opens in a new tab". The "Awards" section (`#home-awards-title`,
+  `#home-awards`) requests `/api/team/:n/awards` (with `?season=`) once the summary has
+  rendered, alongside the event requests: it shows "Loading awards…" with no count, then a
+  count in the heading and one item per award in the response's order (its name and its
+  `eventName`, else `eventCode`, else nothing), or "No awards this season." with a count of
+  0; a failure shows its message in an error line inside the section only, with no count and
+  no Retry. A response from an older load is dropped by `homeToken`, and every API string
+  goes through `esc()`. A live event card's matches are open, in two
   groups:
   "Completed" (scored match rows) and "Upcoming" (`upcomingMatches` rows with the
   predicted score, or "—", then a second line "rating R-B" from `ratingRed`/`ratingBlue`,
