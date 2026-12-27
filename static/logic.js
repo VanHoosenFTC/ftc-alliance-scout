@@ -309,7 +309,9 @@ export const DEFENSE_RATIO = 0.5;
 export const DEFENSE_TARGET_SHARE = 0.65;
 
 // Fixed rules, each note an instruction first; a note is left out unless every number it quotes exists.
-// Every team value and alliance sum is floored at 0 (contribution).
+// Every team value and alliance sum is floored at 0 (contribution). The Game plan and the defense
+// rule's "behind or tied" check use the scout rating prediction when all four teams have a rating,
+// else npOPR; the auto, teleop, defense target and defender choices use auto and teleop OPR.
 // Returns the groups Game plan, Autonomous, Teleop and Defense, in that order.
 export function strategyNotes(slots, a, other) {
   const [A, B] = a.slots.map((i) => slots[i]);
@@ -335,22 +337,24 @@ export function strategyNotes(slots, a, other) {
     return { fails, target, t, defender, l, primary };
   };
 
-  let mine = null, theirs = null, margin = null;
-  if (allHave("opr")) {
-    const scores = predictedScores(slots);
-    [mine, theirs] = a.color === "red" ? [scores.red, scores.blue] : [scores.blue, scores.red];
-    margin = scores.margin;
-  }
-  const ruleInputs = allHave("opr") && allHave("teleopOpr");
+  // This alliance's side of a prediction: [mine, theirs, margin].
+  const side = (scores) => (a.color === "red" ? [scores.red, scores.blue] : [scores.blue, scores.red]).concat(scores.margin);
+  // The primary prediction: the scout rating when all four teams have one, else npOPR.
+  const npOpr = allHave("opr") ? side(predictedScores(slots)) : null;
+  const byRating = allHave("rating");
+  const [mine, theirs, margin] = byRating ? side(predictedScores(slots, "rating")) : npOpr || [null, null, null];
+  const basis = byRating ? "scout rating" : "npOPR";
+  const ruleInputs = mine != null && allHave("teleopOpr");
   const weDefend = ruleInputs ? defendCall([A, B], [O1, O2], mine, theirs, other) : null;
   const theyDefend = ruleInputs ? defendCall([O1, O2], [A, B], theirs, mine, a) : null;
   const defending = weDefend && !weDefend.fails ? weDefend : null;
 
   const plan = [];
   if (mine != null) {
+    const context = byRating ? (npOpr ? [`npOPR ${npOpr[0]} vs ${npOpr[1]}`] : []) : ["not every team has a scout rating"];
     const result = mine === theirs
-      ? `Tied at ${mine}`
-      : `${Number(mine) > Number(theirs) ? "Ahead" : "Behind"} by ${margin} (${mine} vs ${theirs})`;
+      ? `Tied at ${mine} on ${basis}${context.length ? ` (${context[0]})` : ""}`
+      : `${Number(mine) > Number(theirs) ? "Ahead" : "Behind"} by ${margin} on ${basis} (${[`${mine} vs ${theirs}`, ...context].join("; ")})`;
     const call = defending
       ? `${Team(defending.primary)} scores, ${team(defending.defender)} defends ${team(defending.target)} in teleop, after auto`
       : "both teams score";
@@ -388,7 +392,7 @@ export function strategyNotes(slots, a, other) {
   if (ruleInputs) {
     const { fails, target, t, defender, l } = weDefend;
     const reasons = {
-      a: "we're ahead on the prediction",
+      a: `we're ahead on the ${basis} prediction`,
       b: `${other.name}'s teleop is spread across both teams`,
       c: `${team(defender)}'s teleop OPR ${quote(l)} is at least half of ${team(target)}'s ${fmtNum(t)}`,
     };
