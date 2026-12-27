@@ -630,10 +630,10 @@ function renderSlot(i) {
   } else if (s.status === "ready") {
     info.innerHTML = `
       <div><b>${esc(s.team.number)}</b> ${esc(s.team.name || "")}</div>
-      <div>${s.opr != null ? `npOPR <b>${fmtNum(s.opr)}</b>` : '<span class="muted">no npOPR yet</span>'}
+      <div class="slot-rating">${s.rating != null ? `Scout rating <b>${esc(fmtNum(s.rating))}</b> <span class="muted">${s.ratingSource}</span>` : '<span class="muted">no scout rating yet</span>'}</div>
+      <div class="slot-opr">${s.opr != null ? `npOPR <b>${fmtNum(s.opr)}</b>` : '<span class="muted">no npOPR yet</span>'}
         · Auto <b>${fmtNum(s.autoOpr)}</b> · Teleop <b>${fmtNum(s.teleopOpr)}</b>
         ${s.source ? `<span class="muted">${s.source}</span>` : ""}</div>
-      <div>${s.rating != null ? `Scout rating <b>${esc(fmtNum(s.rating))}</b> <span class="muted">${s.ratingSource}</span>` : '<span class="muted">no scout rating yet</span>'}</div>
       ${s.leftOut ? `<div class="muted">${s.leftOut}</div>` : ""}`;
   } else {
     info.innerHTML = "";
@@ -684,9 +684,10 @@ function renderPrediction(p) {
     ${slots.some((s) => shown(s[p.key]) < 0) ? `<div class="muted">${p.negative}</div>` : ""}`;
 }
 
-// Alliance panels: sums and strategy notes, from the OPRs as shown (one decimal).
+// Alliance panels: sums and strategy notes, from the ratings and OPRs as shown (one decimal).
 const ALLIANCES = [{ color: "red", name: "Red", slots: [0, 1] }, { color: "blue", name: "Blue", slots: [2, 3] }];
 const PHASES = [
+  { key: "rating", label: "Scout rating", missing: "no scout rating" },
   { key: "opr", label: "npOPR", missing: "no npOPR" },
   { key: "autoOpr", label: "Auto", missing: "no auto OPR" },
   { key: "teleopOpr", label: "Teleop", missing: "no teleop OPR" },

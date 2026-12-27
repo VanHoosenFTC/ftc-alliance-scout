@@ -85,10 +85,10 @@ describe("alliance builder", () => {
     await flush();
     expect(fetched(fetch)).toContain(`/api/team/333/event/USMIBROKEN${S}`);
     expect([0, 1, 2, 3].map((i) => text(info(i)))).toEqual([
-      "25819 Team 25819 npOPR 60.0 · Auto 20.0 · Teleop 40.0 at this event no scout rating yet",
-      "111 Team 111 npOPR 30.0 · Auto 10.0 · Teleop 20.0 at this event no scout rating yet",
-      "222 Team 222 npOPR 50.0 · Auto 15.0 · Teleop 35.0 at this event no scout rating yet",
-      "333 Team 333 npOPR 20.0 · Auto 5.0 · Teleop 15.0 season latest no scout rating yet 1 event failed to load and is left out of these numbers.",
+      "25819 Team 25819 no scout rating yet npOPR 60.0 · Auto 20.0 · Teleop 40.0 at this event",
+      "111 Team 111 no scout rating yet npOPR 30.0 · Auto 10.0 · Teleop 20.0 at this event",
+      "222 Team 222 no scout rating yet npOPR 50.0 · Auto 15.0 · Teleop 35.0 at this event",
+      "333 Team 333 no scout rating yet npOPR 20.0 · Auto 5.0 · Teleop 15.0 season latest 1 event failed to load and is left out of these numbers.",
     ]);
     expect(info(3).className).toBe("slot-info is-ready");
     expect(text(document.querySelector(".prediction-scores"))).toBe("Red predicted90.0 Blue predicted70.0");
@@ -97,11 +97,11 @@ describe("alliance builder", () => {
     expect(bar.querySelector(".seg.red").getAttribute("style")).toBe("width: 56%");
     expect(text(document.querySelector(".prediction-verdict"))).toBe("Red wins by 20.0");
     expect(document.querySelector(".prediction-verdict span").className).toBe("red");
-    expect(totals("red")).toEqual(["npOPR90.0", "Auto30.0", "Teleop60.0"]);
-    expect(totals("blue")).toEqual(["npOPR70.0", "Auto20.0", "Teleop50.0"]);
+    expect(totals("red")).toEqual(["Scout rating—", "npOPR90.0", "Auto30.0", "Teleop60.0"]);
+    expect(totals("blue")).toEqual(["Scout rating—", "npOPR70.0", "Auto20.0", "Teleop50.0"]);
     expect(groups("red")).toEqual(["Game plan", "Autonomous", "Teleop", "Defense"]);
     expect(groups("blue")).toEqual(["Game plan", "Autonomous", "Teleop", "Defense"]);
-    expect(notesText("red")).toContain("Ahead by 20.0 (90.0 vs 70.0): both teams score");
+    expect(notesText("red")).toContain("Ahead by 20.0 on npOPR (90.0 vs 70.0; not every team has a scout rating): both teams score");
 
     click($("alliance-back"));
     expect(visible("view-home")).toBe(true);
@@ -112,11 +112,12 @@ describe("alliance builder", () => {
     click(document.querySelector('.event[data-event="USMILIVE"] button.match[data-list="upcoming"]'));
     expect([0, 1, 2, 3].map((i) => slot(i).value)).toEqual(["555", "666", "25819", "444"]);
     await flush();
-    expect(text(info(1))).toBe("666 Team 666 no npOPR yet · Auto — · Teleop — no scout rating yet");
-    expect(text(info(2))).toBe("25819 Team 25819 npOPR 60.0 · Auto 20.0 · Teleop 40.0 season latest no scout rating yet");
+    expect(text(info(1))).toBe("666 Team 666 no scout rating yet no npOPR yet · Auto — · Teleop —");
+    expect(text(info(2))).toBe("25819 Team 25819 no scout rating yet npOPR 60.0 · Auto 20.0 · Teleop 40.0 season latest");
     expect(prediction()).toBe("No prediction yet. Waiting on: team 666 (Red team 2) has no npOPR yet.");
-    expect(totals("red")).toEqual(["npOPR40.0", "Auto12.0", "Teleop28.0"]);
+    expect(totals("red")).toEqual(["Scout rating—", "npOPR40.0", "Auto12.0", "Teleop28.0"]);
     expect(totalsNotes("red")).toEqual([
+      "Scout rating leaves out team 555 (no scout rating)", "Scout rating leaves out team 666 (no scout rating)",
       "npOPR leaves out team 666 (no npOPR)", "Auto leaves out team 666 (no auto OPR)", "Teleop leaves out team 666 (no teleop OPR)",
     ]);
     expect(notesText("red")).toBe("No notes: the numbers they need are missing.");
@@ -151,7 +152,7 @@ describe("alliance builder", () => {
     expect(text(info(0))).toBe("Loading team 777…");
     event.resolve(opr(12, null, 7));
     await flush();
-    expect(text(info(0))).toBe("777 npOPR 12.0 · Auto — · Teleop 7.0 season latest no scout rating yet 1 event failed to load and is left out of these numbers.");
+    expect(text(info(0))).toBe("777 no scout rating yet npOPR 12.0 · Auto — · Teleop 7.0 season latest 1 event failed to load and is left out of these numbers.");
   });
 
   it("shows a slot error and clears it", async () => {
@@ -205,7 +206,7 @@ describe("alliance builder", () => {
     const li = document.querySelector(`#${slot(0).getAttribute("aria-controls")} li`);
     li.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
     await flush();
-    expect(text(info(0))).toBe("111 Team 111 npOPR 30.0 · Auto 10.0 · Teleop 20.0 season latest no scout rating yet");
+    expect(text(info(0))).toBe("111 Team 111 no scout rating yet npOPR 30.0 · Auto 10.0 · Teleop 20.0 season latest");
   });
 
   it("drops a stale slot response", async () => {
@@ -219,7 +220,7 @@ describe("alliance builder", () => {
     enter(0, "802");
     first.resolve({ season: 2026, team: { number: 801 }, oprRank: null, events: [] });
     await flush();
-    expect(text(info(0))).toBe("802 Team 802 no npOPR yet · Auto — · Teleop — no scout rating yet");
+    expect(text(info(0))).toBe("802 Team 802 no scout rating yet no npOPR yet · Auto — · Teleop —");
     enter(1, "803");
     enter(1, "");
     fails.resolve(fail(500, "late"));
@@ -279,7 +280,7 @@ describe("alliance builder", () => {
     enter(1, "911");
     await flush();
     expect(notesText("red")).toBe("No notes: the numbers they need are missing.");
-    expect(totals("red")).toEqual(["npOPR—", "Auto—", "Teleop—"]);
+    expect(totals("red")).toEqual(["Scout rating—", "npOPR—", "Auto—", "Teleop—"]);
   });
 
   it("the season picker reloads filled slots for the new season and drops the event", async () => {
@@ -301,7 +302,7 @@ describe("alliance builder", () => {
     await flush();
     expect(text($("alliance-title"))).toBe("Alliance builder");
     expect($("alliance-back").hidden).toBe(true);
-    expect(text(info(0))).toBe("25819 Team 25819 npOPR 1.0 · Auto 1.0 · Teleop 1.0 season latest no scout rating yet");
+    expect(text(info(0))).toBe("25819 Team 25819 no scout rating yet npOPR 1.0 · Auto 1.0 · Teleop 1.0 season latest");
     expect(text(info(3))).toBe("still down");
     // a slot still loading is loaded again too
     const again = deferred();
@@ -331,12 +332,19 @@ describe("alliance builder", () => {
     await home(routes);
     click(document.querySelector('.event[data-event="USMIPAST"] button.match'));
     await flush();
-    const ratingLine = (i) => text(info(i).children[2]);
+    const ratingLine = (i) => text(info(i).children[1]);
     expect(ratingLine(0)).toBe("Scout rating 58.3 at this event");
     expect(ratingLine(1)).toBe("Scout rating 31.0 season");
     expect(ratingLine(2)).toBe("Scout rating 47.0 at this event");
     expect(text(info(2))).toContain("npOPR 99.0 · Auto 30.0 · Teleop 69.0 season latest");
     expect(ratingLine(3)).toBe("no scout rating yet");
+    // the rating line leads, the npOPR line follows
+    expect([...info(3).children].map((c) => c.className)).toEqual(["", "slot-rating", "slot-opr", "muted"]);
+    expect(text(info(3).children[2])).toMatch(/^npOPR 20\.0/);
+    expect(totals("red")).toEqual(["Scout rating89.3", "npOPR90.0", "Auto30.0", "Teleop60.0"]);
+    expect(totals("blue")).toEqual(["Scout rating47.0", "npOPR119.0", "Auto35.0", "Teleop84.0"]);
+    expect(totalsNotes("blue")[0]).toBe("Scout rating leaves out team 333 (no scout rating)");
+    expect(totalsNotes("red")).toEqual([]);
     expect(text($("alliance-rating-prediction"))).toBe(
       "Alliance-scout rating prediction No rating prediction yet. Waiting on: team 333 (Blue team 2) has no scout rating yet.");
     expect(document.querySelector("#alliance-rating-prediction .prediction-bar")).toBeNull();
@@ -370,6 +378,15 @@ describe("alliance builder", () => {
     expect(rated.querySelector(".prediction-verdict span").className).toBe("blue");
     expect(text(rated)).toContain("Negative ratings count as 0 in the prediction.");
     expect(text(info(1))).toContain("Scout rating -5.0 season");
+    for (const i of [0, 1, 2, 3]) {
+      expect([...info(i).children].map((c) => c.className)).toEqual(["", "slot-rating", "slot-opr"]);
+      expect(text(info(i))).toMatch(/^\d+ Team \d+ Scout rating .* npOPR /);
+    }
+    expect(totals("red")).toEqual(["Scout rating35.0", "npOPR50.0", "Auto15.0", "Teleop35.0"]);
+    expect(totals("blue")).toEqual(["Scout rating55.0", "npOPR50.0", "Auto15.0", "Teleop35.0"]);
+    expect(totalsNotes("red")).toEqual([]);
+    expect(notesText("red")).toContain("Behind by 15.0 on scout rating (40.0 vs 55.0; npOPR 50.0 vs 50.0): ");
+    expect(notesText("blue")).toContain("Ahead by 15.0 on scout rating (55.0 vs 40.0; npOPR 50.0 vs 50.0): both teams score");
     // the npOPR block keeps its own text, bar and verdict, with no heading
     expect(text($("alliance-prediction"))).toBe("Red predicted50.0 Blue predicted50.0 Predicted tie");
     expect($("alliance-prediction").querySelector(".prediction-bar").getAttribute("aria-label")).toBe("Red 50.0 (50%), Blue 50.0 (50%)");

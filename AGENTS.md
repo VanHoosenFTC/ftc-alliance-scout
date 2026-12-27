@@ -521,22 +521,35 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   once all have settled), with the season latest from `seasonNumbers` (and the
   same left-out note when any event failed and the slot isn't using an OPR
   "at this event"), and a
-  prediction from the npOPR sums. Each slot also shows its "Scout rating": the
+  prediction from the npOPR sums. Each slot leads with its "Scout rating"
+  (`.slot-rating`, larger and bolder): the
   team's `rating` at the builder's event when its merged entry there has a numeric
   one ("at this event"), else the summary's `rating` ("season"), else "no scout
-  rating yet". Below the npOPR prediction (`#alliance-prediction`, unchanged), a
+  rating yet"; the npOPR · Auto · Teleop line follows it as secondary (`.slot-opr`,
+  smaller and muted). Below the npOPR prediction (`#alliance-prediction`, unchanged), a
   second block `#alliance-rating-prediction`, drawn by the same `renderPrediction`
   with its own labels, shows the heading "Alliance-scout rating prediction", then
   "Red/Blue predicted (rating)" from `predictedScores(slots, "rating")`, a bar
   labelled "Rating: Red …", the verdict and "Negative ratings count as 0 in the
   prediction." when any is negative; unless all four slots are ready with a
-  numeric rating it shows "No rating prediction yet. Waiting on: …" instead. The
-  strategy notes and alliance sums use npOPR only. Each
-  alliance panel shows each team's npOPR, auto and teleop OPR, the alliance
-  sums, and rule-based strategy notes grouped as Game plan, Autonomous, Teleop
+  numeric rating it shows "No rating prediction yet. Waiting on: …" instead. Each
+  alliance panel shows each team's scout rating, npOPR, auto and teleop OPR, the
+  alliance sums ("Scout rating", npOPR, Auto, Teleop, each with a "<label> leaves
+  out team N (<missing>)" note per ready team without the value, such as
+  "Scout rating leaves out team N (no scout rating)"), and rule-based strategy
+  notes grouped as Game plan, Autonomous, Teleop
   and Defense. Each note leads with an instruction to the drive team, one call
-  per decision, with the numbers after it. The "we defend" rule fires when the
-  alliance is behind or tied on the prediction, the other alliance's top teleop
+  per decision, with the numbers after it. The Game plan and the defense rule's
+  "behind or tied" check use the scout rating prediction when all four slots are
+  ready with a rating ("Ahead by M on scout rating (mine vs theirs; npOPR m2 vs
+  t2)", "Tied at X on scout rating (npOPR m2 vs t2)", the npOPR part left out
+  unless all four have an npOPR), else the npOPR prediction ("Ahead by M on npOPR
+  (mine vs theirs; not every team has a scout rating)", "Tied at X on npOPR (not
+  every team has a scout rating)"), else no Game plan; the rule's ahead reason
+  reads "we're ahead on the scout rating prediction" or "… on the npOPR
+  prediction". The Autonomous and Teleop notes and the defense target and
+  defender stay on auto and teleop OPR. The "we defend" rule fires when the
+  alliance is behind or tied on that prediction, the other alliance's top teleop
   scorer has at least `DEFENSE_TARGET_SHARE` of its teleop, and our lower teleop
   scorer is under `DEFENSE_RATIO` of that target; the same rule with the
   alliances swapped adds an "expect defense" note. The thresholds are named

@@ -232,6 +232,9 @@ button.primary:disabled { opacity: .6; cursor: default; }
 .slot label { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
 .slot input[type=text] { font-size: 16px; padding: 8px 10px; }
 .slot-info { font-size: 14px; min-height: 1.5em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.slot-rating { font-size: 16px; font-weight: 600; }
+.slot-opr { font-size: 13px; color: var(--muted); }
+.slot-opr b { color: var(--text); font-weight: 600; }
 .alliance-totals:empty { display: none; }
 .totals-row { display: flex; gap: 16px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
 .total .k { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }

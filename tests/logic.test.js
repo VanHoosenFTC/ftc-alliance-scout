@@ -269,14 +269,14 @@ describe("strategyNotes", () => {
   it("ahead: both score, keeps scoring, flags a weak auto and a spread-out opponent", () => {
     const slots = [ready(1, 50, 20, 30), ready(2, 40, 5, 30), ready(3, 30, 10, 25), ready(4, 20, 8, 5)];
     const g = strategyNotes(slots, RED, BLUE);
-    expect(notes(g, "Game plan")).toEqual(["Ahead by 40.0 (90.0 vs 50.0): both teams score"]);
+    expect(notes(g, "Game plan")).toEqual(["Ahead by 40.0 on npOPR (90.0 vs 50.0; not every team has a scout rating): both teams score"]);
     expect(notes(g, "Autonomous")).toEqual([
       "Team 1 runs the main auto (auto OPR 20.0 vs 5.0 for team 2)",
       "Team 2: run a simple, reliable auto (auto OPR 5.0 vs 20.0)",
     ]);
     expect(notes(g, "Teleop")).toEqual(["Team 1 and team 2 both score (teleop OPR 30.0 each)"]);
     expect(notes(g, "Defense")).toEqual([
-      "Both teams keep scoring: we're ahead on the prediction",
+      "Both teams keep scoring: we're ahead on the npOPR prediction",
       "OPR can't measure defense; play defense only within the game manual's rules.",
     ]);
   });
@@ -284,7 +284,7 @@ describe("strategyNotes", () => {
   it("behind with the opponent's teleop spread out: keeps scoring", () => {
     const slots = [ready(1, 50, 20, 30), ready(2, 40, 5, 30), ready(3, 30, 10, 25), ready(4, 20, 8, 5)];
     const g = strategyNotes(slots, BLUE, RED);
-    expect(notes(g, "Game plan")).toEqual(["Behind by 40.0 (50.0 vs 90.0): both teams score"]);
+    expect(notes(g, "Game plan")).toEqual(["Behind by 40.0 on npOPR (50.0 vs 90.0; not every team has a scout rating): both teams score"]);
     expect(notes(g, "Teleop")).toEqual(["Team 3 is the primary scorer; team 4 scores in support (teleop OPR 25.0 vs 5.0)"]);
     expect(notes(g, "Defense")[0]).toBe("Both teams keep scoring: Red's teleop is spread across both teams");
   });
@@ -296,7 +296,7 @@ describe("strategyNotes", () => {
   it("we defend when behind, the target has the share and our defender is under the ratio", () => {
     const g = strategyNotes(defend(4), RED, BLUE);
     expect(notes(g, "Game plan")).toEqual([
-      "Behind by 40.0 (30.0 vs 70.0): Team 1 scores, team 2 defends team 3 in teleop, after auto",
+      "Behind by 40.0 on npOPR (30.0 vs 70.0; not every team has a scout rating): Team 1 scores, team 2 defends team 3 in teleop, after auto",
     ]);
     expect(notes(g, "Autonomous")).toEqual(["Team 1 runs the main auto (auto OPR 6.0 vs 3.0 for team 2)"]);
     expect(notes(g, "Teleop")).toEqual([
@@ -324,7 +324,7 @@ describe("strategyNotes", () => {
   it("defends when tied", () => {
     const slots = [ready(1, 20, 6, 15), ready(2, 20, 3, 4), ready(3, 25, 12, 26), ready(4, 15, 9, 14)];
     const g = strategyNotes(slots, RED, BLUE);
-    expect(notes(g, "Game plan")).toEqual(["Tied at 40.0: Team 1 scores, team 2 defends team 3 in teleop, after auto"]);
+    expect(notes(g, "Game plan")).toEqual(["Tied at 40.0 on npOPR (not every team has a scout rating): Team 1 scores, team 2 defends team 3 in teleop, after auto"]);
   });
 
   it("expects defense when the other alliance's rule fires", () => {
@@ -332,7 +332,7 @@ describe("strategyNotes", () => {
     const g = strategyNotes(slots, RED, BLUE);
     expect(notes(g, "Autonomous")).toEqual(["Team 1 and team 2 both run their autos (auto OPR 10.0 each)"]);
     expect(notes(g, "Defense")).toEqual([
-      "Both teams keep scoring: we're ahead on the prediction",
+      "Both teams keep scoring: we're ahead on the npOPR prediction",
       "Expect team 4 to defend team 1 in teleop: team 2 takes more of the scoring and team 1 changes its route when blocked",
       "OPR can't measure defense; play defense only within the game manual's rules.",
     ]);
@@ -353,7 +353,7 @@ describe("strategyNotes", () => {
   it("floors negative values and quotes 0 as 'about 0'", () => {
     const slots = [ready(1, -5, -2, -1), ready(2, -3, 0, 0), ready(3, 1, 1, 1), ready(4, 1, 1, 1)];
     const g = strategyNotes(slots, RED, BLUE);
-    expect(notes(g, "Game plan")[0]).toMatch(/^Behind by 2\.0 \(0\.0 vs 2\.0\)/);
+    expect(notes(g, "Game plan")[0]).toMatch(/^Behind by 2\.0 on npOPR \(0\.0 vs 2\.0;/);
     expect(notes(g, "Autonomous")).toEqual(["Team 1 and team 2 both run their autos (auto OPR about 0 each)"]);
     expect(notes(g, "Teleop")).toEqual(["Team 1 and team 2 both score (teleop OPR about 0 each)"]);
   });
@@ -368,7 +368,7 @@ describe("strategyNotes", () => {
     const g2 = strategyNotes(noTeleop, RED, BLUE);
     expect(notes(g2, "Teleop")).toHaveLength(1);
     expect(notes(g2, "Defense")).toEqual([]);
-    expect(notes(g2, "Game plan")).toEqual(["Tied at 20.0: both teams score"]);
+    expect(notes(g2, "Game plan")).toEqual(["Tied at 20.0 on npOPR (not every team has a scout rating): both teams score"]);
 
     const noOpr = [ready(1, null, 3, null), ready(2, 10, 3, 5), ready(3, 10, 3, 5), ready(4, 10, 3, 5)];
     const g3 = strategyNotes(noOpr, RED, BLUE);
@@ -378,6 +378,68 @@ describe("strategyNotes", () => {
 
     const loading = [ready(1, 10, 3, 5), ready(2, 10, 3, 5), { status: "loading", num: 3 }, ready(4, 10, 3, 5)];
     expect(notes(strategyNotes(loading, RED, BLUE), "Game plan")).toEqual([]);
+  });
+
+  // The same slots with a scout rating each.
+  const rated = (slots, ratings) => slots.map((s, i) => ({ ...s, rating: ratings[i] }));
+
+  it("uses the scout rating prediction when all four teams have a rating, with npOPR as context", () => {
+    const base = [ready(1, 50, 20, 30), ready(2, 40, 5, 30), ready(3, 30, 10, 25), ready(4, 20, 8, 5)];
+    const slots = rated(base, [45, 35, 30, 25]);
+    expect(notes(strategyNotes(slots, RED, BLUE), "Game plan")).toEqual([
+      "Ahead by 25.0 on scout rating (80.0 vs 55.0; npOPR 90.0 vs 50.0): both teams score",
+    ]);
+    expect(notes(strategyNotes(slots, BLUE, RED), "Game plan")).toEqual([
+      "Behind by 25.0 on scout rating (55.0 vs 80.0; npOPR 50.0 vs 90.0): both teams score",
+    ]);
+    const tied = rated(base, [30, 30, 40, 20]);
+    expect(notes(strategyNotes(tied, RED, BLUE), "Game plan")).toEqual([
+      "Tied at 60.0 on scout rating (npOPR 90.0 vs 50.0): both teams score",
+    ]);
+  });
+
+  it("leaves out the npOPR part when not every team has an npOPR", () => {
+    const base = [ready(1, null, 20, 30), ready(2, 40, 5, 30), ready(3, 30, 10, 25), ready(4, 20, 8, 5)];
+    expect(notes(strategyNotes(rated(base, [45, 35, 30, 25]), RED, BLUE), "Game plan")).toEqual([
+      "Ahead by 25.0 on scout rating (80.0 vs 55.0): both teams score",
+    ]);
+    const g = strategyNotes(rated(base, [30, 30, 40, 20]), RED, BLUE);
+    expect(notes(g, "Game plan")).toEqual(["Tied at 60.0 on scout rating: both teams score"]);
+    // the defense rule still runs on the rating prediction (tied, so past reason a)
+    expect(notes(g, "Defense")[0]).toBe("Both teams keep scoring: team 2's teleop OPR 30.0 is at least half of team 3's 25.0");
+  });
+
+  it("follows the rating when it disagrees with npOPR on who is ahead", () => {
+    // npOPR has Red ahead 80 vs 70; the rating has Red behind 30 vs 70.
+    const slots = rated([ready(1, 50, 6, 15), ready(2, 30, 3, 4), ready(3, 40, 12, 26), ready(4, 30, 9, 14)], [20, 10, 40, 30]);
+    const g = strategyNotes(slots, RED, BLUE);
+    expect(notes(g, "Game plan")).toEqual([
+      "Behind by 40.0 on scout rating (30.0 vs 70.0; npOPR 80.0 vs 70.0): Team 1 scores, team 2 defends team 3 in teleop, after auto",
+    ]);
+    expect(notes(g, "Defense")[0]).toBe(
+      "Team 2: defend team 3 in teleop, after auto (gives up about 4.0 teleop points to slow a 26.0 teleop scorer)");
+    expect(notes(g, "Autonomous")).toEqual(["Team 1 runs the main auto (auto OPR 6.0 vs 3.0 for team 2)"]);
+    expect(notes(g, "Teleop")).toEqual([
+      "Team 1 is the primary scorer; team 2 defends team 3 after auto (teleop OPR 15.0 vs 4.0)",
+    ]);
+  });
+
+  it("names the prediction in reason a", () => {
+    // npOPR has Red behind 30 vs 70; the rating has Red ahead 80 vs 20.
+    const base = [ready(1, 20, 6, 15), ready(2, 10, 3, 4), ready(3, 40, 12, 26), ready(4, 30, 9, 14)];
+    expect(notes(strategyNotes(rated(base, [50, 30, 10, 10]), RED, BLUE), "Defense")[0]).toBe(
+      "Both teams keep scoring: we're ahead on the scout rating prediction");
+    expect(notes(strategyNotes(base, BLUE, RED), "Defense")[0]).toBe(
+      "Both teams keep scoring: we're ahead on the npOPR prediction");
+  });
+
+  it("falls back to npOPR when only three teams have a rating", () => {
+    const base = [ready(1, 20, 6, 15), ready(2, 10, 3, 4), ready(3, 40, 12, 26), ready(4, 30, 9, 14)];
+    const g = strategyNotes(rated(base, [50, 30, 10, null]), RED, BLUE);
+    expect(notes(g, "Game plan")).toEqual([
+      "Behind by 40.0 on npOPR (30.0 vs 70.0; not every team has a scout rating): Team 1 scores, team 2 defends team 3 in teleop, after auto",
+    ]);
+    expect(notes(g, "Defense")[0]).toMatch(/^Team 2: defend team 3/);
   });
 });
 
