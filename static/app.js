@@ -697,13 +697,13 @@ function renderSlot(i) {
   }
 }
 
-// The two prediction blocks, npOPR then rating, drawn by the same code with their own labels.
+// The two prediction blocks, rating then npOPR, drawn by the same code with their own labels.
 const PREDICTIONS = [
-  { key: "opr", el: "alliance-prediction", heading: "", none: "No prediction yet.", missing: "has no npOPR yet",
-    scoreLabel: "", barPrefix: "", negative: "Negative npOPRs count as 0 in the prediction." },
   { key: "rating", el: "alliance-rating-prediction", heading: "Alliance-scout rating prediction",
     none: "No rating prediction yet.", missing: "has no scout rating yet", scoreLabel: " (rating)",
     barPrefix: "Rating: ", negative: "Negative ratings count as 0 in the prediction." },
+  { key: "opr", el: "alliance-prediction", heading: "npOPR prediction", none: "No prediction yet.", missing: "has no npOPR yet",
+    scoreLabel: "", barPrefix: "npOPR: ", negative: "Negative npOPRs count as 0 in the prediction." },
 ];
 
 function renderPrediction(p) {
