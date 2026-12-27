@@ -72,7 +72,7 @@ describe("alliance builder", () => {
 
   it("opens prefilled from a completed match, with event OPRs where the team played it", async () => {
     const fetch = await home();
-    const row = document.querySelector('.event[data-event="USMIPAST"] button.match');
+    const row = document.querySelector('.event[data-event="USMIPAST"] div.match');
     click(row.querySelector(".match-open"));
     expect(visible("view-alliance")).toBe(true);
     expect(text($("alliance-title"))).toBe("Event USMIPAST");
@@ -109,7 +109,7 @@ describe("alliance builder", () => {
 
   it("opens prefilled from an upcoming match, the viewed team first on its own alliance", async () => {
     await home();
-    click(document.querySelector('.event[data-event="USMILIVE"] button.match[data-list="upcoming"]'));
+    click(document.querySelector('.event[data-event="USMILIVE"] div.match[data-list="upcoming"]'));
     expect([0, 1, 2, 3].map((i) => slot(i).value)).toEqual(["555", "666", "25819", "444"]);
     await flush();
     expect(text(info(1))).toBe("666 Team 666 no scout rating yet no npOPR yet · Auto — · Teleop —");
@@ -128,7 +128,7 @@ describe("alliance builder", () => {
     const lone = { ...Q1, partners: [], opponents: [222] };
     const routes = { ...ROUTES, ...teamRoutes(25819, [PAST], { results: { USMIPAST: { ...opr(60, 20, 40), matches: [lone] } } }) };
     await home(routes);
-    click(document.querySelector("button.match"));
+    click(document.querySelector("div.match"));
     await flush();
     expect([0, 1, 2, 3].map((i) => slot(i).value)).toEqual(["25819", "", "222", ""]);
     expect(prediction()).toBe("No prediction yet. Waiting on: Red team 2 is empty; Blue team 2 is empty.");
@@ -292,7 +292,7 @@ describe("alliance builder", () => {
     };
     routes[`/api/team/333/summary${S}`] = fail(500, "down");
     const fetch = await home(routes);
-    click(document.querySelector('.event[data-event="USMIPAST"] button.match'));
+    click(document.querySelector('.event[data-event="USMIPAST"] div.match'));
     await flush();
     expect(text(info(3))).toBe("down");
     routes["/api/team/333/summary?season=2025"] = fail(500, "still down");
@@ -330,7 +330,7 @@ describe("alliance builder", () => {
       ...teamRoutes(222, [PAST, OTHER], { rating: 44, results: { USMIPAST: { opr: null, rating: 47 }, USMIOTHER: opr(99, 30, 69) } }),
     };
     await home(routes);
-    click(document.querySelector('.event[data-event="USMIPAST"] button.match'));
+    click(document.querySelector('.event[data-event="USMIPAST"] div.match'));
     await flush();
     const ratingLine = (i) => text(info(i).children[1]);
     expect(ratingLine(0)).toBe("Scout rating 58.3 at this event");

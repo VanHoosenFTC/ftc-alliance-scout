@@ -1,13 +1,16 @@
 // ftc-alliance-scout front end
 import {
   allianceSum, esc, fmtDates, fmtInt, fmtNum, fmtRecord, historyChart, isWebUrl, leftOutNote, matchTeams, oprChart,
-  ordinal, pct, predictedScores, seasonLabel, seasonNumbers, seasonOptionLabel, shown, strategyNotes, videoLinks,
+  ordinal, pct, predictedScores, seasonLabel, seasonNumbers, seasonOptionLabel, shown, strategyNotes, teamLink,
+  videoLinks,
 } from "./logic.js";
 
 const STORAGE_KEY = "ftcScout.team";
 const SEASON_KEY = "ftcScout.season";
 
 const $ = (id) => document.getElementById(id);
+// The saved team ("my team"), or NaN when none is saved.
+const savedTeam = () => parseInt(localStorage.getItem(STORAGE_KEY), 10);
 const views = ["view-select", "view-home", "view-alliance", "view-history", "view-loading", "view-error"];
 let lastAction = null;
 
@@ -15,7 +18,9 @@ function show(view) {
   views.forEach((v) => ($(v).hidden = v !== view));
   $("change-team").hidden = view !== "view-home";
   $("main-nav").hidden = view === "view-loading" || view === "view-error";
-  const active = view === "view-alliance" ? "nav-alliance" : "nav-team";
+  // "My team" is current on the team view only while it shows the saved team
+  const active = view === "view-alliance" ? "nav-alliance"
+    : view !== "view-home" || lastSummary?.team.number === savedTeam() ? "nav-team" : null;
   ["nav-team", "nav-alliance"].forEach((id) => {
     if (id === active) $(id).setAttribute("aria-current", "page");
     else $(id).removeAttribute("aria-current");
@@ -188,7 +193,7 @@ $("team-form").addEventListener("submit", async (e) => {
 
 $("change-team").addEventListener("click", showSelect);
 $("nav-team").addEventListener("click", () => {
-  const saved = parseInt(localStorage.getItem(STORAGE_KEY), 10);
+  const saved = savedTeam();
   if (!saved) return showSelect();
   const season = $("season-select").value;
   if (lastSummary && lastSummary.team.number === saved && (!season || lastSummary.season === Number(season))) {
@@ -312,12 +317,18 @@ function eventCard(ev) {
 // Shown under a "Matches" summary when the block has at least one row to tap.
 const MATCH_HELP = '<div class="match-help">Tap a match to open it in the alliance builder.</div>';
 
+// A row's "Alliance builder ›" chip: the keyboard way to open the match in the builder.
+function openButton(m, attrs, title) {
+  return `<button type="button" class="match-open" ${attrs} aria-label="${esc(`Open ${m.name} in alliance builder`)}" title="${title}"><span class="match-open-label">Alliance builder</span><span class="match-open-short">Builder</span> <span class="match-chevron" aria-hidden="true">›</span></button>`;
+}
+
 function matchRow(m, code, index) {
-  const teams = (list) => (list && list.length ? list.map(esc).join(", ") : "—");
+  const saved = savedTeam();
+  const teams = (list) => (list && list.length ? list.map((n) => teamLink(n, saved)).join(", ") : "—");
   const red = esc(m.redScore), blue = esc(m.blueScore);
   const result = { W: "win", L: "loss", T: "tie" }[m.result] || "";
   const row = `
-    <button type="button" class="match ${m.alliance === "blue" ? "blue" : "red"}" data-code="${esc(code)}" data-match="${index}" title="Open in alliance builder">
+    <div class="match ${m.alliance === "blue" ? "blue" : "red"}" data-code="${esc(code)}" data-match="${index}">
       <span class="match-name">${esc(m.name)} <span class="muted">${esc(m.level)}</span></span>
       <span class="match-teams">
         <span class="alliance-label">${m.alliance === "blue" ? "Blue" : "Red"}</span>
@@ -325,9 +336,8 @@ function matchRow(m, code, index) {
       </span>
       <span class="match-score">${m.alliance === "red" ? `<b>${red}</b>` : red}-${m.alliance === "blue" ? `<b>${blue}</b>` : blue}</span>
       <span class="match-result ${result}">${esc(m.result)}</span>
-      <span class="match-open" aria-hidden="true"><span class="match-open-label">Alliance builder</span><span class="match-open-short">Builder</span> <span class="match-chevron">›</span></span>
-      <span class="visually-hidden">Open in alliance builder</span>
-    </button>`;
+      ${openButton(m, `data-code="${esc(code)}" data-match="${index}"`, "Open in alliance builder")}
+    </div>`;
   if (!isWebUrl(m.watchUrl)) return row;
   // The Watch link sits next to the button, never inside it, so it opens only the video
   return `
@@ -339,7 +349,8 @@ function matchRow(m, code, index) {
 
 // An unplayed match: the predicted scores (alliance npOPR sums, then rating sums) in place of the score, and no result.
 function upcomingRow(m, code, index) {
-  const teams = (list) => (list && list.length ? list.map(esc).join(", ") : "—");
+  const saved = savedTeam();
+  const teams = (list) => (list && list.length ? list.map((n) => teamLink(n, saved)).join(", ") : "—");
   const line = (label, r, b) => {
     if (r == null || b == null) return null;
     const red = esc(fmtNum(r)), blue = esc(fmtNum(b));
@@ -348,7 +359,7 @@ function upcomingRow(m, code, index) {
   const score = line("pred.", m.predictedRed, m.predictedBlue) ?? "—";
   const rating = line("rating", m.ratingRed, m.ratingBlue) ?? '<span class="muted">rating</span> —';
   return `
-    <button type="button" class="match ${m.alliance === "blue" ? "blue" : "red"}" data-code="${esc(code)}" data-list="upcoming" data-match="${index}" title="Predicted scores from npOPRs and from alliance-scout ratings at this event. Open in alliance builder">
+    <div class="match ${m.alliance === "blue" ? "blue" : "red"}" data-code="${esc(code)}" data-list="upcoming" data-match="${index}">
       <span class="match-name">${esc(m.name)} <span class="muted">${esc(m.level)}</span></span>
       <span class="match-teams">
         <span class="alliance-label">${m.alliance === "blue" ? "Blue" : "Red"}</span>
@@ -356,9 +367,9 @@ function upcomingRow(m, code, index) {
       </span>
       <span class="match-score"><span class="score-line">${score}</span><span class="score-line">${rating}</span></span>
       <span class="match-result"></span>
-      <span class="match-open" aria-hidden="true"><span class="match-open-label">Alliance builder</span><span class="match-open-short">Builder</span> <span class="match-chevron">›</span></span>
-      <span class="visually-hidden">Open in alliance builder</span>
-    </button>`;
+      ${openButton(m, `data-code="${esc(code)}" data-list="upcoming" data-match="${index}"`,
+        "Predicted scores from npOPRs and from alliance-scout ratings at this event. Open in alliance builder")}
+    </div>`;
 }
 
 function eventList(list, emptyText) {
@@ -415,7 +426,8 @@ function renderHome(d) {
     <div class="team-header">
       <span class="team-number">${esc(t.number)}</span>
       <span class="team-name">${esc(t.name || "")}</span>
-    </div>
+${t.number !== savedTeam() ? `      <button type="button" id="make-my-team" class="link-btn">Make this my team</button>
+` : ""}    </div>
     <div class="team-meta">
       ${esc(loc)}${t.school ? " · " + esc(t.school) : ""}${t.rookieYear ? " · Rookie year " + esc(t.rookieYear) : ""}
     </div>
@@ -526,7 +538,9 @@ let allianceEvent = null;
 const slots = SLOT_NAMES.map(() => ({ status: "empty", token: 0 }));
 
 $("home-content").addEventListener("click", (e) => {
-  const btn = e.target.closest("button.match");
+  if (e.target.closest("#make-my-team")) return makeMyTeam();
+  // A team link opens its team (the #app handler below); anywhere else on a row, or its chip, opens the builder
+  const btn = !e.target.closest(".team-link") && e.target.closest(".match");
   if (!btn || !lastSummary) return;
   const ev = lastSummary.events.find((x) => x.code === btn.dataset.code);
   if (!ev) return;
@@ -534,6 +548,19 @@ $("home-content").addEventListener("click", (e) => {
   const m = (list || [])[Number(btn.dataset.match)];
   if (m) openAlliance(ev, matchTeams(m, lastSummary.team.number));
 });
+
+// Every team link, in match rows and builder slots, opens that team's page without saving it.
+$("app").addEventListener("click", (e) => {
+  const link = e.target.closest("button.team-link");
+  if (link) loadHome(Number(link.dataset.team));
+});
+
+// Saves the viewed team as "my team" and changes nothing else on the page.
+function makeMyTeam() {
+  localStorage.setItem(STORAGE_KEY, String(lastSummary.team.number));
+  $("make-my-team").outerHTML = '<span class="muted" role="status">Saved as your team.</span>';
+  $("nav-team").setAttribute("aria-current", "page");
+}
 
 $("alliance-back").addEventListener("click", () => show("view-home"));
 
@@ -629,7 +656,7 @@ function renderSlot(i) {
     info.innerHTML = `<span class="error">${esc(s.message)}</span>`;
   } else if (s.status === "ready") {
     info.innerHTML = `
-      <div><b>${esc(s.team.number)}</b> ${esc(s.team.name || "")}</div>
+      <div><b>${teamLink(s.team.number, savedTeam())}</b> ${esc(s.team.name || "")}</div>
       <div class="slot-rating">${s.rating != null ? `Scout rating <b>${esc(fmtNum(s.rating))}</b> <span class="muted">${s.ratingSource}</span>` : '<span class="muted">no scout rating yet</span>'}</div>
       <div class="slot-opr">${s.opr != null ? `npOPR <b>${fmtNum(s.opr)}</b>` : '<span class="muted">no npOPR yet</span>'}
         · Auto <b>${fmtNum(s.autoOpr)}</b> · Teleop <b>${fmtNum(s.teleopOpr)}</b>
@@ -760,7 +787,7 @@ $("season-select").addEventListener("change", () => {
     select.value = String(cfg.seasons.includes(stored) ? stored : cfg.season);
     select.hidden = false;
   } catch { /* non-fatal: the select stays empty and hidden, and team requests send no season */ }
-  const saved = parseInt(localStorage.getItem(STORAGE_KEY), 10);
+  const saved = savedTeam();
   if (saved) loadHome(saved);
   else showSelect();
 })();

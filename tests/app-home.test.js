@@ -258,7 +258,7 @@ describe("event cards", () => {
     expect(details.open).toBe(false);
     expect(text(details.querySelector("summary"))).toBe("Matches (4)");
     expect(text(details.querySelector(".match-help"))).toBe("Tap a match to open it in the alliance builder.");
-    const rows = [...details.querySelectorAll("button.match")];
+    const rows = [...details.querySelectorAll("div.match")];
     expect(rows.map((b) => text(b.querySelector(".match-teams")))).toEqual([
       "Red with 111 vs 222, 333", "Blue with — vs 222, 333", "Red with 111 vs —", "Red with 111 vs 222, 333",
     ]);
@@ -269,7 +269,7 @@ describe("event cards", () => {
     expect(rows[1].querySelector(".match-score").innerHTML).toBe("50-<b>40</b>");
     expect(rows[1].classList.contains("blue")).toBe(true);
     expect(text(rows[0].querySelector(".match-open"))).toBe("Alliance builderBuilder ›");
-    expect(text(rows[0].querySelector(".visually-hidden"))).toBe("Open in alliance builder");
+    expect(rows[0].querySelector(".match-open").getAttribute("aria-label")).toBe("Open Q1 in alliance builder");
     const watch = details.querySelectorAll("a.match-watch");
     expect(watch).toHaveLength(1);
     expect(watch[0].getAttribute("aria-label")).toBe("Watch Q1 video, opens in a new tab");
@@ -292,7 +292,7 @@ describe("event cards", () => {
     expect(text(details.querySelector("summary"))).toBe("Matches (3)");
     expect(details.querySelector(".match-help")).not.toBeNull();
     expect([...details.querySelectorAll(".match-group-title")].map(text)).toEqual(["Completed (1)", "Upcoming (2)"]);
-    const upcoming = [...details.querySelectorAll('button.match[data-list="upcoming"]')];
+    const upcoming = [...details.querySelectorAll('div.match[data-list="upcoming"]')];
     expect(upcoming.map((b) => text(b.querySelector(".match-score .score-line")))).toEqual(["pred. 40.0-55.5", "—"]);
     expect(upcoming[0].querySelector(".match-score").innerHTML).toContain("40.0-<b>55.5</b>");
     expect(upcoming[1].classList.contains("red")).toBe(true);
@@ -331,12 +331,12 @@ describe("event cards", () => {
       { ...RESULTS.USMILIVE.upcomingMatches[1], predictedRed: 50, predictedBlue: 40, ratingRed: null, ratingBlue: 41.3 },
     ];
     await loadSaved(routes({ USMILIVE: { ...RESULTS.USMILIVE, upcomingMatches: rated } }));
-    const rows = [...card("USMILIVE").querySelectorAll('button.match[data-list="upcoming"]')];
+    const rows = [...card("USMILIVE").querySelectorAll('div.match[data-list="upcoming"]')];
     const lines = (b) => [...b.querySelectorAll(".match-score .score-line")].map(text);
     expect(lines(rows[0])).toEqual(["pred. 50.0-40.0", "rating 52.1-41.3"]);
     expect(rows[0].querySelector(".match-score").innerHTML).toContain("52.1-<b>41.3</b>");
     expect(lines(rows[1])).toEqual(["pred. 50.0-40.0", "rating —"]);
     expect(rows[1].querySelector(".match-score").innerHTML).toContain("<b>50.0</b>-40.0");
-    expect(rows[0].title).toBe("Predicted scores from npOPRs and from alliance-scout ratings at this event. Open in alliance builder");
+    expect(rows[0].querySelector(".match-open").title).toBe("Predicted scores from npOPRs and from alliance-scout ratings at this event. Open in alliance builder");
   });
 });
