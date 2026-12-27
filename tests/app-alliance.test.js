@@ -63,8 +63,9 @@ describe("alliance builder", () => {
     expect($("alliance-dates").hidden).toBe(true);
     expect($("alliance-back").hidden).toBe(true);
     expect([0, 1, 2, 3].map((i) => slot(i).value)).toEqual(["", "", "", ""]);
-    expect(prediction()).toBe(
-      "No prediction yet. Waiting on: Red team 1 is empty; Red team 2 is empty; Blue team 1 is empty; Blue team 2 is empty.");
+    expect(prediction()).toBe("npOPR prediction No prediction yet. Waiting on: "
+      + "Red team 1 is empty; Red team 2 is empty; Blue team 1 is empty; Blue team 2 is empty.");
+    expect(text(document.querySelector("#alliance-prediction .prediction-title"))).toBe("npOPR prediction");
     expect(notesText("red")).toBe("Strategy notes appear once both teams are loaded.");
     expect(document.querySelector('[data-totals="red"]').innerHTML).toBe("");
     expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
@@ -81,7 +82,7 @@ describe("alliance builder", () => {
     expect($("alliance-back").hidden).toBe(false);
     expect([0, 1, 2, 3].map((i) => slot(i).value)).toEqual(["25819", "111", "222", "333"]);
     expect(text(info(0))).toBe("Loading team 25819…");
-    expect(prediction()).toMatch(/^No prediction yet\. Waiting on: Red team 1 is loading; /);
+    expect(prediction()).toMatch(/^npOPR prediction No prediction yet\. Waiting on: Red team 1 is loading; /);
     await flush();
     expect(fetched(fetch)).toContain(`/api/team/333/event/USMIBROKEN${S}`);
     expect([0, 1, 2, 3].map((i) => text(info(i)))).toEqual([
@@ -91,12 +92,13 @@ describe("alliance builder", () => {
       "333 Team 333 no scout rating yet npOPR 20.0 · Auto 5.0 · Teleop 15.0 season latest 1 event failed to load and is left out of these numbers.",
     ]);
     expect(info(3).className).toBe("slot-info is-ready");
-    expect(text(document.querySelector(".prediction-scores"))).toBe("Red predicted90.0 Blue predicted70.0");
-    const bar = document.querySelector(".prediction-bar");
-    expect(bar.getAttribute("aria-label")).toBe("Red 90.0 (56%), Blue 70.0 (44%)");
+    const predicted = $("alliance-prediction");
+    expect(text(predicted.querySelector(".prediction-scores"))).toBe("Red predicted90.0 Blue predicted70.0");
+    const bar = predicted.querySelector(".prediction-bar");
+    expect(bar.getAttribute("aria-label")).toBe("npOPR: Red 90.0 (56%), Blue 70.0 (44%)");
     expect(bar.querySelector(".seg.red").getAttribute("style")).toBe("width: 56%");
-    expect(text(document.querySelector(".prediction-verdict"))).toBe("Red wins by 20.0");
-    expect(document.querySelector(".prediction-verdict span").className).toBe("red");
+    expect(text(predicted.querySelector(".prediction-verdict"))).toBe("Red wins by 20.0");
+    expect(predicted.querySelector(".prediction-verdict span").className).toBe("red");
     expect(totals("red")).toEqual(["Scout rating—", "npOPR90.0", "Auto30.0", "Teleop60.0"]);
     expect(totals("blue")).toEqual(["Scout rating—", "npOPR70.0", "Auto20.0", "Teleop50.0"]);
     expect(groups("red")).toEqual(["Game plan", "Autonomous", "Teleop", "Defense"]);
@@ -114,7 +116,7 @@ describe("alliance builder", () => {
     await flush();
     expect(text(info(1))).toBe("666 Team 666 no scout rating yet no npOPR yet · Auto — · Teleop —");
     expect(text(info(2))).toBe("25819 Team 25819 no scout rating yet npOPR 60.0 · Auto 20.0 · Teleop 40.0 season latest");
-    expect(prediction()).toBe("No prediction yet. Waiting on: team 666 (Red team 2) has no npOPR yet.");
+    expect(prediction()).toBe("npOPR prediction No prediction yet. Waiting on: team 666 (Red team 2) has no npOPR yet.");
     expect(totals("red")).toEqual(["Scout rating—", "npOPR40.0", "Auto12.0", "Teleop28.0"]);
     expect(totalsNotes("red")).toEqual([
       "Scout rating leaves out team 555 (no scout rating)", "Scout rating leaves out team 666 (no scout rating)",
@@ -131,7 +133,7 @@ describe("alliance builder", () => {
     click(document.querySelector("div.match"));
     await flush();
     expect([0, 1, 2, 3].map((i) => slot(i).value)).toEqual(["25819", "", "222", ""]);
-    expect(prediction()).toBe("No prediction yet. Waiting on: Red team 2 is empty; Blue team 2 is empty.");
+    expect(prediction()).toBe("npOPR prediction No prediction yet. Waiting on: Red team 2 is empty; Blue team 2 is empty.");
     expect(document.querySelector('[data-totals="blue"]').innerHTML).not.toBe("");
   });
 
@@ -250,8 +252,9 @@ describe("alliance builder", () => {
     enter(2, "903");
     enter(3, "904");
     await flush();
-    expect(text(document.querySelector(".prediction-verdict"))).toBe("Predicted tie");
-    expect(document.querySelector(".prediction-bar").getAttribute("aria-label")).toBe("Red 10.0 (50%), Blue 10.0 (50%)");
+    expect(text(document.querySelector("#alliance-prediction .prediction-verdict"))).toBe("Predicted tie");
+    expect(document.querySelector("#alliance-prediction .prediction-bar").getAttribute("aria-label"))
+      .toBe("npOPR: Red 10.0 (50%), Blue 10.0 (50%)");
     expect(prediction()).toContain("Negative npOPRs count as 0 in the prediction.");
     expect(text(info(1))).toContain("npOPR -4.0");
     enter(0, "905");
@@ -259,8 +262,8 @@ describe("alliance builder", () => {
     enter(3, "", "blur");
     enter(3, "901");
     await flush();
-    expect(text(document.querySelector(".prediction-verdict"))).toBe("Blue wins by 10.0");
-    expect(document.querySelector(".prediction-verdict span").className).toBe("blue");
+    expect(text(document.querySelector("#alliance-prediction .prediction-verdict"))).toBe("Blue wins by 10.0");
+    expect(document.querySelector("#alliance-prediction .prediction-verdict span").className).toBe("blue");
     enter(3, "", "blur");
     enter(3, "906");
     await flush();
@@ -270,7 +273,8 @@ describe("alliance builder", () => {
     Object.assign(routes, zero);
     enter(3, "907");
     await flush();
-    expect(document.querySelector(".prediction-bar").getAttribute("aria-label")).toBe("Red 0.0 (50%), Blue 0.0 (50%)");
+    expect(document.querySelector("#alliance-prediction .prediction-bar").getAttribute("aria-label"))
+      .toBe("npOPR: Red 0.0 (50%), Blue 0.0 (50%)");
   });
 
   it("says no notes when the numbers they need are missing", async () => {
@@ -351,7 +355,7 @@ describe("alliance builder", () => {
     expect(text($("alliance-prediction").querySelector(".prediction-verdict"))).toBe("Blue wins by 29.0");
   });
 
-  it("shows the rating prediction below the unchanged npOPR prediction", async () => {
+  it("shows the rating prediction with its own heading, labels and bar", async () => {
     const routes = {
       ...ROUTES,
       ...teamRoutes(921, [OTHER], { rating: 40, results: { USMIOTHER: opr(30, 10, 20) } }),
@@ -387,9 +391,20 @@ describe("alliance builder", () => {
     expect(totalsNotes("red")).toEqual([]);
     expect(notesText("red")).toContain("Behind by 15.0 on scout rating (40.0 vs 55.0; npOPR 50.0 vs 50.0): ");
     expect(notesText("blue")).toContain("Ahead by 15.0 on scout rating (55.0 vs 40.0; npOPR 50.0 vs 50.0): both teams score");
-    // the npOPR block keeps its own text, bar and verdict, with no heading
-    expect(text($("alliance-prediction"))).toBe("Red predicted50.0 Blue predicted50.0 Predicted tie");
-    expect($("alliance-prediction").querySelector(".prediction-bar").getAttribute("aria-label")).toBe("Red 50.0 (50%), Blue 50.0 (50%)");
-    expect($("alliance-prediction").querySelector(".prediction-title")).toBeNull();
+    // the npOPR block keeps its own text, bar and verdict, under its own heading
+    const predicted = $("alliance-prediction");
+    expect(text(predicted)).toBe("npOPR prediction Red predicted50.0 Blue predicted50.0 Predicted tie");
+    expect(text(predicted.querySelector(".prediction-title"))).toBe("npOPR prediction");
+    const oprBar = predicted.querySelector(".prediction-bar");
+    expect(oprBar.getAttribute("aria-label")).toBe("npOPR: Red 50.0 (50%), Blue 50.0 (50%)");
+    expect(oprBar.getAttribute("title")).toBe("npOPR: Red 50.0 (50%), Blue 50.0 (50%)");
+  });
+
+  it("puts the rating prediction above the npOPR prediction", async () => {
+    await builder();
+    const rated = $("alliance-rating-prediction"), predicted = $("alliance-prediction");
+    expect(rated.compareDocumentPosition(predicted) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(rated.nextElementSibling).toBe(predicted);
+    expect(document.querySelector(".alliances").compareDocumentPosition(rated) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

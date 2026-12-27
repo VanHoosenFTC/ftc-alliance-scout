@@ -37,7 +37,7 @@
       <button id="alliance-back" class="link-btn back-btn">← Back to team page</button>
       <h1 id="alliance-title"></h1>
       <p id="alliance-dates" class="muted"></p>
-      <p class="muted">Pick two teams per alliance. The first prediction adds up each alliance's npOPRs: at this event if they played it, otherwise their latest this season. The second adds up alliance-scout ratings (npOPR pulled toward past events), from the same source. The panels lead with each team's scout rating and also show its npOPR, auto and teleop OPR from the same source. The strategy notes give a game plan plus autonomous, teleop and defense advice from fixed rules: the game plan and defense calls use the scout rating prediction when every team has a rating (else npOPR), while the autonomous and teleop advice uses auto and teleop OPR. OPR can't measure defense, so treat that advice as a rough call.</p>
+      <p class="muted">Pick two teams per alliance. The first prediction adds up alliance-scout ratings (npOPR pulled toward past events): at this event if they played it, otherwise their latest this season. The second adds up each alliance's npOPRs, from the same source. The panels lead with each team's scout rating and also show its npOPR, auto and teleop OPR from the same source. The strategy notes give a game plan plus autonomous, teleop and defense advice from fixed rules: the game plan and defense calls use the scout rating prediction when every team has a rating (else npOPR), while the autonomous and teleop advice uses auto and teleop OPR. OPR can't measure defense, so treat that advice as a rough call.</p>
       <div class="alliances">
         <div class="alliance red">
           <h2 class="alliance-title">Red alliance</h2>
@@ -54,8 +54,8 @@
           <div class="alliance-notes"><h3>Strategy notes</h3><div data-notes="blue"></div></div>
         </div>
       </div>
-      <div id="alliance-prediction" class="prediction" aria-live="polite"></div>
       <div id="alliance-rating-prediction" class="prediction" aria-live="polite"></div>
+      <div id="alliance-prediction" class="prediction" aria-live="polite"></div>
     </section>
 
     <section id="view-history" hidden>

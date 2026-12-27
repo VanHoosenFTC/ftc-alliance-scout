@@ -562,13 +562,17 @@ It defaults to the BIOBUZZ season (`FTC_SEASON=2026`).
   team's `rating` at the builder's event when its merged entry there has a numeric
   one ("at this event"), else the summary's `rating` ("season"), else "no scout
   rating yet"; the npOPR · Auto · Teleop line follows it as secondary (`.slot-opr`,
-  smaller and muted). Below the npOPR prediction (`#alliance-prediction`, unchanged), a
-  second block `#alliance-rating-prediction`, drawn by the same `renderPrediction`
-  with its own labels, shows the heading "Alliance-scout rating prediction", then
-  "Red/Blue predicted (rating)" from `predictedScores(slots, "rating")`, a bar
+  smaller and muted). Below the alliance panels, the first prediction block
+  `#alliance-rating-prediction` shows the heading "Alliance-scout rating prediction",
+  then "Red/Blue predicted (rating)" from `predictedScores(slots, "rating")`, a bar
   labelled "Rating: Red …", the verdict and "Negative ratings count as 0 in the
   prediction." when any is negative; unless all four slots are ready with a
-  numeric rating it shows "No rating prediction yet. Waiting on: …" instead. Each
+  numeric rating it shows "No rating prediction yet. Waiting on: …" instead. Below it,
+  the npOPR block `#alliance-prediction`, drawn by the same `renderPrediction` with its
+  own labels, shows the heading "npOPR prediction" (the same `.prediction-title`) in
+  every state, then "Red/Blue predicted", a bar labelled "npOPR: Red …", the verdict
+  and "Negative npOPRs count as 0 in the prediction." when any is negative, or "No
+  prediction yet. Waiting on: …" when it can't predict. Each
   alliance panel shows each team's scout rating, npOPR, auto and teleop OPR, the
   alliance sums ("Scout rating", npOPR, Auto, Teleop, each with a "<label> leaves
   out team N (<missing>)" note per ready team without the value, such as
